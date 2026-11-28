@@ -15,6 +15,12 @@
 //! client (`urn:iki:host:{host}:client:<fingerprint>`), or from a verified entitlement the
 //! host applied ([`crate::config::ENTITLEMENTS_FILE`]). Nothing else.
 //!
+//! **Principals are opaque** (ledger #4556): every fingerprint and participant key below is
+//! one peer's view of a principal, this host's, as a certificate showed itself to this door.
+//! Treat it as opaque, never assume another peer sees the same string for the same party, and
+//! never make `enrollment.toml`, `grants.json` or `clients.json` a table that services in
+//! another sector read (ikigai-core's `docs/design/pairwise-identifiers.md`, task 2).
+//!
 //! **An entitlement grants what a manifest line would** (ledger #2009): for each layer it
 //! names, `urn:cap:layer:{verb}:{layer}` per verb, and `urn:cap:collab:read:{name}` for each
 //! collaboration that mounts the layer, unioned into the participant's one grant.
@@ -64,7 +70,8 @@ pub struct Client {
 pub struct Enrollment {
     /// Grant name → scopes, sorted.
     pub grants: BTreeMap<String, Vec<String>>,
-    /// Fingerprint → client entry.
+    /// Fingerprint → client entry. Each key is one peer's view of a principal, this host's:
+    /// opaque, never assumed to be what another peer sees (ledger #4556).
     pub clients: BTreeMap<String, Client>,
     /// Participants holding a grant but no certificate yet (no client entry written).
     pub unenrolled: Vec<String>,
@@ -95,6 +102,10 @@ pub fn load_fingerprints(
 
 /// Read `enrollment.toml` under `dir`: participant (as a manifest names it) → fingerprint
 /// or fingerprints. Absent is no hand-enrolled certificate.
+///
+/// A fingerprint here is one peer's view of a principal, this host's door's: treat it as
+/// opaque, never assume another peer sees the same string, and never share this table with a
+/// service in another sector (ledger #4556).
 pub(crate) fn load_enrolled(
     dir: &Path,
     participants: &Participants,

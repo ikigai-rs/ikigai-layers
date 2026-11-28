@@ -72,6 +72,11 @@ use crate::time::xsd_date_time;
 
 /// The deny list, in the config home: one sha256 per line, `#` starting a comment. Honored at
 /// join and on every connection.
+///
+/// It and every table below keyed by a certificate fingerprint (the joined identities, the
+/// counted attempts, the remembered connections) hold one peer's view of a principal, this
+/// host's: treat each key as opaque, never assume another peer sees the same string, and never
+/// make one a list that services in another sector read (ledger #4556).
 pub const DENY_FILE: &str = "deny.txt";
 /// The directory joined identities live in, in the config home; only the host writes it.
 pub const JOINED_DIR: &str = "joined";

@@ -309,6 +309,12 @@ nobody enrolled is refused). ikigai-cli's door re-reads both on every connection
 edit takes effect without a restart. A configuration that breaks the isolation rule writes
 nothing.
 
+**Principals are opaque** (ledger #4556). A participant key in a manifest's `[[mount]]` grants,
+a fingerprint in `enrollment.toml`, `entitlements.toml` or `deny.txt`, and every key of
+`grants.json` and `clients.json` is this host's view of a principal. Treat it as opaque: another
+peer may see a different string for the same party. Never make one of these a shared allowlist
+that services in another sector read (ikigai-core's `docs/design/pairwise-identifiers.md`).
+
 The Rust enrollment generator and the Python client both use the command name
 `ikigai-layers`. If both are installed, use an explicit path to the intended executable
 (or separate environments); the `grants`, `onboard setup` and `descriptor` commands here
