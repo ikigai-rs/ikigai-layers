@@ -79,7 +79,8 @@ pub fn participant_resource(name: &str) -> String {
     format!("{PARTICIPANTS}:name:{name}")
 }
 
-/// The atom naming one enrolled certificate.
+/// The atom naming one enrolled certificate. Its fingerprint is one peer's view of a
+/// principal, this host's: opaque, never assumed to be what another peer sees (ledger #4556).
 pub fn enrollment_resource(fingerprint: &str) -> String {
     format!("{ENROLLMENTS}:fingerprint:{fingerprint}")
 }

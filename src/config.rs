@@ -1250,7 +1250,10 @@ fn feed_says<'a>(def: &'a LayerDef, verbs: &BTreeSet<String>) -> Option<&'a BTre
 pub struct Mount {
     /// The layer.
     pub layer: String,
-    /// Each participant's verbs.
+    /// Each participant's verbs: the per-identity grants of one `[[mount]]` table. A key is
+    /// one peer's view of a principal, this host's (a name, or `urn:iki:host:{host}:client:`
+    /// and a fingerprint): treat it as opaque, never assume another peer sees the same string,
+    /// and never make it a table services in another sector read (ledger #4556).
     pub grants: BTreeMap<Participant, BTreeSet<String>>,
 }
 
@@ -1970,6 +1973,10 @@ pub fn load_count_readers(
 /// the manifests: the grants generator reads it as a second source of grants, so the operator
 /// running `ikigai-layers grants` by hand derives exactly what the host's apply step derived.
 /// Written whole by [`crate::onboard`], never by hand.
+///
+/// Each fingerprint it holds is one peer's view of a principal, this host's: treat it as
+/// opaque, never assume another peer sees the same string, and never share the file with a
+/// service in another sector (ledger #4556).
 pub const ENTITLEMENTS_FILE: &str = "entitlements.toml";
 
 /// One participant a verified entitlement grants, as [`ENTITLEMENTS_FILE`] records it.
