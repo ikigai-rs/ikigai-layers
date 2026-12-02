@@ -204,7 +204,8 @@ and the tuples door does not declare `match` at all; `rd` without a template, `o
 thread to.
 
 **A template runs within one time budget per host** (ikigai-intray 0.1.55's, from
-ikigai-store; ledger #1362). Its caller is answered with a `Timeout` at the budget; a
+ikigai-store; ledger #1362). Its caller is answered with `OverBudget` at the budget (a
+`Timeout` before ikigai-store 0.7, the release on core 0.5); a
 template that cannot be stopped at once (oxigraph checks its cancellation only where it
 touches the data) goes on running and is counted as OVERDUE, and while `max_overdue` are,
 every new `rd match=` on ANY layer of the host is refused at once as `Unavailable`. The

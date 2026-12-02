@@ -824,6 +824,9 @@ fn a_write_records_the_lapses_due_at_its_own_instant() {
             );
             if write == "take" {
                 // Refused only if every clock read of the take's request was before the lapse.
+                // Since core 0.5 the kernel reads its clock once more AFTER the endpoint has
+                // answered, the end stamp of its constraint window (`record_resolution`), so
+                // the request's own reads are all but the last.
                 match result {
                     Ok(_) => assert_eq!(
                         feed.iter().map(|l| l.2.as_str()).collect::<Vec<_>>(),
@@ -833,7 +836,7 @@ fn a_write_records_the_lapses_due_at_its_own_instant() {
                     Err(e) => {
                         assert!(matches!(e, Error::Conflict(_)), "{e:?}");
                         assert!(
-                            during <= reads,
+                            during <= reads + 1,
                             "{write}, clock moved after {reads} reads: refused a take at an \
                              instant past the lapse: {e:?}"
                         );
@@ -939,7 +942,8 @@ fn rd_match_at_the_lapse_lists_a_lapsed_unrecorded_tuple() {
 
 /// Ledger #4081: a lapsed tuple's receipt copy is evaluated inside the host's one budget, not
 /// beside it. With no tuple stored in intray, a template that never ends on the receipt's copy
-/// times out; before this change the copy was not evaluated and the read answered empty.
+/// runs past the budget (`OverBudget` since store 0.7); before this change the copy was not
+/// evaluated and the read answered empty.
 #[test]
 fn rd_match_over_a_lapsed_tuple_runs_within_the_budget() {
     let (mut f, clock) = leased_matching("[match]\nbudget_ms = 200\nmax_overdue = 4\n");
@@ -961,7 +965,7 @@ fn rd_match_over_a_lapsed_tuple_runs_within_the_budget() {
     at(&mut f, &clock, 10);
     let refused = rd_match(&f, &endless);
     assert!(
-        matches!(refused, Err(Error::Timeout(ref message)) if message.contains("200 ms")),
+        matches!(refused, Err(Error::OverBudget { ref detail }) if detail.contains("200 ms")),
         "{refused:?}"
     );
 }

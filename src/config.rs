@@ -1583,7 +1583,7 @@ struct MatchToml {
 /// ```toml
 /// # layers.toml
 /// [match]
-/// budget_ms   = 2000   # how long one template may run before its caller gets a Timeout
+/// budget_ms   = 2000   # how long one template may run before its caller gets OverBudget
 /// max_overdue = 1      # how many may run on past that, host-wide, before rd match= refuses
 /// ```
 ///
