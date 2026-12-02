@@ -554,7 +554,9 @@ and is refused on a connection it already holds; a list that does not read stops
 says which line. An identity lapses after `join_idle_days` without a read: its certificate
 leaves the trust set, a read on a connection already open is refused, and it may join again.
 `onb:expires` says when it lapses if it is never read; a read on a later day moves that later
-on the host's record.
+on the host's record. Both checks run on every request a certificate's own name makes: the
+host marks every answer to such a name uncacheable, so a cache hit never skips the deny
+list, and every read counts toward the idle limit (the record is written at most once a day).
 Taking `public = true` off a layer (or removing the layer) revokes, at the host's next open,
 every identity that joined for it: its record and certificate go, and it may join again for
 what is still public.
