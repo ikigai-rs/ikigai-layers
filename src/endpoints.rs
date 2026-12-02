@@ -1959,8 +1959,9 @@ impl LayerEndpoint {
         }
         let space = self.state.tuplespace();
         // A held lease past its `until` reads as lapsed, and its tuple as pending, though no
-        // lapse is recorded yet: a read computes it and never writes (ledger #4075).
-        let now = inv.now().map(xsd_date_time);
+        // lapse is recorded yet: a read computes it and never writes (ledger #4075). A lease
+        // is operational time, so reading it leaves the answer cacheable until the `until`.
+        let now = inv.operational_now().map(xsd_date_time);
         let now = now.as_deref();
         let before = self.retention_cutoff(inv);
         // Every answer hangs from the tuples thread, and on a leased layer it is fresh until
@@ -2586,10 +2587,11 @@ impl LayerEndpoint {
 
     /// The retention cutoff a read computes at its instant, `now - retain` as an
     /// `xsd:dateTime`: a receipt out of play taken strictly before it has expired, recorded
-    /// or not (ledger #4082). `None` without a window or a clock.
+    /// or not (ledger #4082). `None` without a window or a clock. The cutoff is operational
+    /// time, the kernel's own clock, and the clock is read only on a layer with a window.
     fn retention_cutoff(&self, inv: &Invocation<'_>) -> Option<String> {
         let retain = u64::try_from(self.def().retain?.as_millis()).unwrap_or(u64::MAX);
-        let cutoff = inv.now()?.as_millis().checked_sub(retain)?;
+        let cutoff = inv.operational_now()?.as_millis().checked_sub(retain)?;
         Some(xsd_date_time(ikigai_core::Time::from_millis(cutoff)))
     }
 
@@ -2605,7 +2607,8 @@ impl LayerEndpoint {
         let space = self.state.tuplespace();
         let before = self.retention_cutoff(inv);
         // A receipt retention has expired by now is not found, before any `sweep` records it.
-        let now = inv.now().map(xsd_date_time);
+        // Its lease's standing is judged on operational time, as in `rd`.
+        let now = inv.operational_now().map(xsd_date_time);
         let found = {
             let index = space.index.read().expect("tuplespace lock");
             index
@@ -2927,8 +2930,10 @@ impl Endpoint for LayerEndpoint {
                 answered.join(", ")
             )));
         }
+        // Admission is operational time, read only when the gate judges a joined identity,
+        // so an authenticated cacheable read stays cacheable.
         if let (false, Some(principal)) = (self.is_share(), inv.capability.principal()) {
-            self.host().gate(principal, inv.now())?;
+            self.host().gate(principal, || inv.operational_now())?;
         }
         // A write records every due lapse and every retention expiry before it does anything
         // else, under the layer's write lock, in the order they fell due (`record_lapses`,
@@ -3457,7 +3462,7 @@ struct MultiFeed {
 impl Endpoint for MultiFeed {
     async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
         if let Some(principal) = inv.capability.principal() {
-            self.host.gate(principal, inv.now())?;
+            self.host.gate(principal, || inv.now())?;
         }
         let cursor = feed::parse_cursor(inv.inline_str("after")?).map_err(|detail| {
             Error::InvalidArgument {

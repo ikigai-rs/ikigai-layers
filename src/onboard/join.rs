@@ -761,14 +761,23 @@ impl Join {
     }
 
     /// The check on every request a joined identity makes: refuse a lapsed one and record the
-    /// read of a live one. Any other principal passes.
-    pub(crate) fn gate(&self, fingerprint: &str, principal: &str, now: Time) -> CoreResult<()> {
+    /// read of a live one. Any other principal passes. The clock is read only for a joined
+    /// identity, and with no clock nothing is judged.
+    pub(crate) fn gate(
+        &self,
+        fingerprint: &str,
+        principal: &str,
+        now: impl FnOnce() -> Option<Time>,
+    ) -> CoreResult<()> {
         let mut state = self.state.lock().expect("join lock");
         let Some(identity) = state
             .identities
             .get_mut(fingerprint)
             .filter(|i| i.principal == principal)
         else {
+            return Ok(());
+        };
+        let Some(now) = now() else {
             return Ok(());
         };
         if identity.lapsed(now.as_millis(), self.config.idle_days) {
