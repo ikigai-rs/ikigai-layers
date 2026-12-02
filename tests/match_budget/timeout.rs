@@ -102,7 +102,7 @@ fn a_real_layer_match_times_out_while_its_decoder_is_held() {
         .expect("the caller times out while decoding is still held");
     read.join().expect("the read thread");
     assert!(
-        matches!(result, Err(Error::Timeout(ref message)) if message.contains("1000 ms")),
+        matches!(result, Err(Error::OverBudget { ref detail }) if detail.contains("1000 ms")),
         "{result:?}"
     );
     assert_eq!(

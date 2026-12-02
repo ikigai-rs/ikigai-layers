@@ -103,8 +103,8 @@ fn rd_match(
 }
 
 /// Fill one of `budget`'s overdue places with an evaluation that cannot end until the test
-/// says so: its caller is answered with the budget's `Timeout` (the work waits to be
-/// released, so it can only time out), and it stays overdue until the returned sender is
+/// says so: its caller is answered with the budget's `OverBudget` (store 0.7; the work waits
+/// to be released, so it can only run past the budget), and it stays overdue until the returned sender is
 /// used or dropped. This runs on the HOST's budget directly, so a layer that refuses a match
 /// because of it is admitting matches against the host's one budget and no other.
 fn hold_overdue(budget: &EvaluationBudget, says: &str) -> Sender<()> {
@@ -114,8 +114,8 @@ fn hold_overdue(budget: &EvaluationBudget, says: &str) -> Sender<()> {
         let _ = held.recv();
         Ok(())
     }) {
-        Err(Error::Timeout(message)) => assert!(message.contains(says), "{message}"),
-        other => panic!("a held evaluation can only time out, got {other:?}"),
+        Err(Error::OverBudget { detail }) => assert!(detail.contains(says), "{detail}"),
+        other => panic!("a held evaluation can only run past its budget, got {other:?}"),
     }
     assert_eq!(
         budget.overdue_evaluations(),
