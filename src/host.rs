@@ -686,10 +686,12 @@ impl Host {
     /// The check on every request a certificate's own name makes: a denied fingerprint is
     /// refused, and a joined identity's read is recorded or its lapse refused. Other
     /// principals pass, so a participant named some other way is not read from disk here.
+    /// `now` is read only when the join judges a joined identity, so a request by anyone else
+    /// reads no clock (ledger #4689).
     pub(crate) fn gate(
         &self,
         principal: &str,
-        now: Option<ikigai_core::Time>,
+        now: impl FnOnce() -> Option<ikigai_core::Time>,
     ) -> ikigai_core::Result<()> {
         let Some(fp) = crate::name::Participant::parse(principal)
             .ok()
@@ -700,7 +702,7 @@ impl Host {
         if join::read_deny(&self.config_dir).0.contains(&fp) {
             return Err(join::denied(&fp));
         }
-        if let (Some(join), Some(now)) = (&self.join, now) {
+        if let Some(join) = &self.join {
             join.gate(&fp, principal, now)?;
         }
         Ok(())

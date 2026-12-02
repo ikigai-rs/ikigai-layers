@@ -1227,6 +1227,74 @@ fn an_expired_identity_is_refused_and_can_join_again() {
     assert_eq!(scopes(&d.minted(&fp)).len(), 2);
 }
 
+/// A clock the test moves, on one kernel, so the kernel's cache carries over.
+struct Moving(std::sync::atomic::AtomicU64);
+
+impl Clock for Moving {
+    fn now(&self) -> Time {
+        Time::from_millis(self.0.load(std::sync::atomic::Ordering::SeqCst))
+    }
+}
+
+/// Admission through the gate reads operational time (ledger #4689), so a joined identity's
+/// cacheable read (a public layer's shapes and definition), read twice through one kernel, is
+/// served from the cache the second time. On core 0.5.7 it already holds; it pins the read
+/// for when `Invocation::now()` makes an answer uncacheable (ledger #4680). The feed's
+/// entries are not cached at the front, so the gate runs on every one of those.
+#[test]
+fn a_joined_identitys_read_through_the_gate_stays_cacheable() {
+    let d = door();
+    publish(&d);
+    let (pem, fp) = certificate("alice");
+    join_as(&d, &pem, &fp, &["releases"]).unwrap();
+    let held = d.minted(&fp);
+    let reading = T0 + 10 * DAY;
+    let clock = Arc::new(Moving(std::sync::atomic::AtomicU64::new(reading)));
+    let kernel =
+        Kernel::with_meta_renderer(root_over(&d.host), Arc::new(ikigai_vocab::TurtleRenderer))
+            .with_clock(clock.clone());
+    for iri in ["urn:layer:releases:shapes", "urn:layer:releases"] {
+        let read = || issue(&kernel, Verb::Source, iri, &[], &held).map(|r| text(&r));
+        let first = read().expect("a read");
+        // The gate ran on the operational clock: the read is recorded as its day.
+        assert_eq!(record(&d, &fp)["last_read"], reading, "{iri}");
+        let req = request(Verb::Source, iri, &[]);
+        assert!(
+            kernel.is_cached(&req, &held),
+            "{iri}: the second read is cached"
+        );
+        clock
+            .0
+            .store(reading + HOUR, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            kernel.is_cached(&req, &held),
+            "{iri}: an hour on, still cached"
+        );
+        assert_eq!(read().expect("a second read"), first, "{iri}");
+        clock.0.store(reading, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The gate's lapse still fires on operational time: on the kernel's clock past the idle
+/// days, a joined identity's next read is refused.
+#[test]
+fn the_gate_refuses_a_lapsed_identity_on_the_kernels_clock() {
+    let d = door();
+    publish(&d);
+    let (pem, fp) = certificate("alice");
+    join_as(&d, &pem, &fp, &["releases"]).unwrap();
+    let held = d.minted(&fp);
+    let reading = T0 + 10 * DAY;
+    read_at(&d, &held, reading);
+    // One millisecond short of the lapse, a fresh kernel's read passes the gate.
+    read_at(&d, &held, reading + 90 * DAY - 1);
+    let later = reading + 90 * DAY - 1 + 90 * DAY;
+    match issue(&d.at(later), Verb::Source, RELEASES_ENTRIES, &[], &held) {
+        Err(Error::Denied(m)) => assert!(m.contains("has lapsed"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn a_read_keeps_an_identity_live() {
     let d = door();
