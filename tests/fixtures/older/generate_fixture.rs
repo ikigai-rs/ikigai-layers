@@ -44,6 +44,10 @@ fn generate() {
     out(&f.kernel, &gonk(), &offer("b")).unwrap();
     take(&f.kernel, &bobby_gonk(), &offer_iri("a")).unwrap();
     std::fs::create_dir_all(&dest).unwrap();
-    std::fs::copy(f.config.path().join("state.key"), dest.join("state.key")).unwrap();
+    // Releases before 0.3.0 wrote plaintext and had no key: their fixture has none.
+    let key = f.config.path().join("state.key");
+    if key.exists() {
+        std::fs::copy(key, dest.join("state.key")).unwrap();
+    }
     copy_tree(f.state.path(), &dest.join("state"));
 }

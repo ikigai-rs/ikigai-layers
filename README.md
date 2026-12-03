@@ -1347,9 +1347,11 @@ envelope encryption. File names keep their suffixes; what is in a file says what
 - **Write hybrid, read everything (0.14.0).** The FIRST identity in the file must be a hybrid
   one (`AGE-SECRET-KEY-PQ-1…`): the host never seals a file to X25519 alone. Identities after it
   may be X25519, so every file an older release sealed still opens.
-- **Upgrading from any older release (0.3.0 to 0.13.0).** Those releases sealed to an X25519
-  identity, and a plain `Host::open` over such a key file is refused, saying what to do. Open
-  ONCE with `Migration::Reseal`. It runs these steps, each skipped when there is nothing for it
+- **Upgrading from any older release (0.2.0 to 0.13.0).** Releases 0.2.x wrote plaintext
+  and had no key: mint one (`age-keygen -pq -o state.key`); a plain `Host::open` refuses the
+  plaintext, and `Migration::Reseal` seals it in place (steps 2 and 3 below find nothing
+  X25519). Releases from 0.3.0 to 0.13.0 sealed to an X25519 identity, and a plain
+  `Host::open` over such a key file is refused, saying what to do. Open ONCE with `Migration::Reseal`. It runs these steps, each skipped when there is nothing for it
   to do, each atomic (a temporary file or directory renamed into place), each saying what it
   did in one line on stderr, so a run that stops part-way is finished by running it again:
   1. **The key file.** It is copied to `state.key.before-hybrid` beside itself, then written
@@ -1358,10 +1360,19 @@ envelope encryption. File names keep their suffixes; what is in a file says what
      step: put an `age-keygen -pq` identity first yourself and run the migration again.
   2. **A copy of the state directory**, `<state>/.before-hybrid-<unix seconds>/`, taken when
      any file is still sealed to X25519, before any is sealed again. Plaintext from before
-     0.3.0 is not copied: a copy would keep it in the clear.
+     0.3.0 is not copied: a copy would keep it in the clear. A run that resumes one that
+     stopped after its copy was complete keeps that copy and makes no other, so there is one
+     copy to go back to, as the older release left the state.
   3. **Every file sealed again** to the hybrid identity, as rotation below does.
 
-  Once you no longer need to go back, delete the copies and the X25519 line.
+  The key file's directory is synced after its rewrite, and the state directory after its
+  copy, before a single file is sealed again: a power loss never keeps files sealed to an
+  identity the key file lost.
+
+  Once you no longer need to go back, delete the copies and the X25519 line. They are sealed
+  to X25519 (or hold it), and the copy of the state sits inside `<state>/`, so an off-site
+  copy of the state carries it. Until they are gone, every open says so in one line on stderr,
+  naming each.
 - **Going back to an older release.** An older release reads neither a hybrid identity nor a
   hybrid file. Stop the host, put `state.key.before-hybrid` back as the key file, and move the
   contents of `<state>/.before-hybrid-<…>/` back over the state directory. Anything written

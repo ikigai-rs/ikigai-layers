@@ -1044,6 +1044,178 @@ fn an_upgrade_that_stopped_part_way_is_finished_by_running_it_again() {
     );
 }
 
+/// The downgrade, as the README tells the operator to do it for an older release, which reads
+/// neither a hybrid identity nor a hybrid file: the key file's copy back in place, and the
+/// state directory's layers and key check from the NEWEST copy. Then checks what an older
+/// release needs: an X25519-only key file, and every file opening with `old`.
+fn downgrade(f: &Fixture, old: &age::x25519::Identity) {
+    let key_path = f.config.path().join("state.key");
+    std::fs::copy(f.config.path().join("state.key.before-hybrid"), &key_path).unwrap();
+    let state = f.state.path().to_path_buf();
+    let copy = backups(&state)
+        .pop()
+        .expect("a copy of the state directory");
+    for entry in std::fs::read_dir(&copy).unwrap() {
+        let from = entry.unwrap().path();
+        let to = state.join(from.file_name().unwrap());
+        if to.is_dir() {
+            std::fs::remove_dir_all(&to).unwrap();
+        }
+        std::fs::rename(&from, &to).unwrap();
+    }
+    std::fs::remove_dir(&copy).unwrap();
+    let text = std::fs::read_to_string(&key_path).unwrap();
+    assert!(!text.contains("AGE-SECRET-KEY-PQ-1"));
+    for (file, bytes) in headers(&state) {
+        age::decrypt(old, &bytes).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    }
+}
+
+/// Copy a tree as it is, for a copy an earlier run made.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if name == "host.lock" || name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &to.join(&name));
+        } else {
+            std::fs::copy(entry.path(), to.join(&name)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn an_upgrade_that_stopped_after_its_copy_keeps_that_one_copy_to_go_back_to() {
+    let mut f = matching_fixture();
+    activity(&f);
+    let before = view(&f);
+    let parked = park(&mut f);
+    let old = older_shape(&f);
+    let key_path = f.config.path().join("state.key");
+    let old_key_text = std::fs::read(&key_path).unwrap();
+    // A run that stopped AFTER its copy of the state directory was complete: step one done
+    // (the key file copied and upgraded), the copy renamed into place, and then two entries
+    // sealed again to the hybrid identity before the power went.
+    let key_copy = f.config.path().join("state.key.before-hybrid");
+    std::fs::write(&key_copy, &old_key_text).unwrap();
+    #[cfg(unix)]
+    set_mode(&key_copy, 0o600);
+    let hybrid = age::pq::Identity::generate();
+    write_identities(&key_path, &[&hybrid, &old]);
+    let state = f.state.path().to_path_buf();
+    let copy = state.join(format!("{}1", ikigai_layers::at_rest::BACKUP_PREFIX));
+    copy_tree(&state, &copy);
+    for entry in files(&state.join("talk/graphs")) {
+        let opened = age::decrypt(&old, &std::fs::read(&entry).unwrap()).unwrap();
+        std::fs::write(&entry, age::encrypt(&hybrid.to_public(), &opened).unwrap()).unwrap();
+    }
+
+    // Run again: it finishes the reseal and keeps the one copy, adding none.
+    let key = StateKey::load(&key_path).unwrap();
+    let host = open_with(&f, &key, Migration::Reseal).expect("the resumed upgrade");
+    install(&mut f, host);
+    drop(parked);
+    assert_eq!(view(&f), before);
+    assert_hybrid(&state, &hybrid);
+    assert_eq!(backups(&state), vec![copy.clone()]);
+    for file in files(&copy) {
+        let bytes = std::fs::read(&file).unwrap();
+        let kinds = stanzas(&bytes);
+        assert!(
+            kinds.iter().all(|k| k.starts_with(CLASSICAL)),
+            "{}: {kinds:?}",
+            file.display()
+        );
+    }
+
+    // And going back from that copy gives an older release every file, as it left them.
+    let parked = park(&mut f);
+    downgrade(&f, &old);
+    let classical = StateKey::load(&key_path).unwrap();
+    let host = open_with(&f, &classical, Migration::Reseal).expect("the re-upgrade");
+    install(&mut f, host);
+    drop(parked);
+    assert_eq!(view(&f), before);
+    assert_hybrid(&state, &identity(f.config.path()));
+    assert_eq!(backups(&state).len(), 1);
+}
+
+/// Set in the child of [`every_open_names_what_the_upgrade_kept_until_it_is_gone`].
+const LEFTOVERS_CHILD: &str = "IKIGAI_LAYERS_LEFTOVERS_CHILD";
+
+/// The child's half: upgrade an older release's state, open it plainly, take away what the
+/// upgrade kept, and open it plainly again, marking each open on stderr.
+#[test]
+fn leftovers_child() {
+    if std::env::var_os(LEFTOVERS_CHILD).is_none() {
+        return;
+    }
+    let mut f = matching_fixture();
+    activity(&f);
+    let parked = park(&mut f);
+    older_shape(&f);
+    let key_path = f.config.path().join("state.key");
+    let classical = StateKey::load(&key_path).unwrap();
+    drop(open_with(&f, &classical, Migration::Reseal).expect("the upgrade"));
+    let upgraded = StateKey::load(&key_path).unwrap();
+    eprintln!("MARK kept");
+    drop(open_with(&f, &upgraded, Migration::None).expect("a plain open"));
+    // The downgrade window closed: the copies deleted, the X25519 line dropped.
+    for copy in backups(f.state.path()) {
+        std::fs::remove_dir_all(copy).unwrap();
+    }
+    std::fs::remove_file(f.config.path().join("state.key.before-hybrid")).unwrap();
+    write_identity(&key_path, &identity(f.config.path()));
+    let hybrid_only = StateKey::load(&key_path).unwrap();
+    eprintln!("MARK gone");
+    drop(open_with(&f, &hybrid_only, Migration::None).expect("a plain open"));
+    eprintln!("MARK end");
+    drop(parked);
+}
+
+#[test]
+fn every_open_names_what_the_upgrade_kept_until_it_is_gone() {
+    let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args([
+            "--exact",
+            "leftovers_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(LEFTOVERS_CHILD, "1")
+        .output()
+        .expect("the child runs");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let section = |from: &str, to: &str| -> Vec<String> {
+        let start = stderr
+            .find(from)
+            .unwrap_or_else(|| panic!("{from}: {stderr}"));
+        let end = stderr.find(to).unwrap_or_else(|| panic!("{to}: {stderr}"));
+        stderr[start..end]
+            .lines()
+            .filter(|l| l.starts_with("ikigai-layers: still kept"))
+            .map(str::to_string)
+            .collect()
+    };
+    let kept = section("MARK kept", "MARK gone");
+    assert_eq!(kept.len(), 1, "one line per open: {stderr}");
+    let line = &kept[0];
+    assert!(
+        line.contains(ikigai_layers::at_rest::BACKUP_PREFIX)
+            && line.contains("state.key.before-hybrid")
+            && line.contains("the X25519 identity line in")
+            && line.contains("delete the copies")
+            && line.contains("drop the X25519 identity"),
+        "{line}"
+    );
+    assert!(section("MARK gone", "MARK end").is_empty(), "{stderr}");
+}
+
 #[test]
 fn a_downgrade_restores_the_copies_and_a_second_upgrade_works() {
     let mut f = matching_fixture();
@@ -1055,27 +1227,7 @@ fn a_downgrade_restores_the_copies_and_a_second_upgrade_works() {
     let classical = StateKey::load(&key_path).unwrap();
     drop(open_with(&f, &classical, Migration::Reseal).expect("the upgrade"));
 
-    // The downgrade, as the operator does it for an older release, which reads neither a
-    // hybrid identity nor a hybrid file: the key file's copy back in place, and the state
-    // directory's layers and key check from the copy.
-    std::fs::copy(f.config.path().join("state.key.before-hybrid"), &key_path).unwrap();
-    let state = f.state.path().to_path_buf();
-    let copy = backups(&state).pop().unwrap();
-    for entry in std::fs::read_dir(&copy).unwrap() {
-        let from = entry.unwrap().path();
-        let to = state.join(from.file_name().unwrap());
-        if to.is_dir() {
-            std::fs::remove_dir_all(&to).unwrap();
-        }
-        std::fs::rename(&from, &to).unwrap();
-    }
-    std::fs::remove_dir(&copy).unwrap();
-    // What an older release needs: an X25519-only key file, and every file opening with it.
-    let text = std::fs::read_to_string(&key_path).unwrap();
-    assert!(!text.contains("AGE-SECRET-KEY-PQ-1"));
-    for (file, bytes) in headers(&state) {
-        age::decrypt(&old, &bytes).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-    }
+    downgrade(&f, &old);
 
     // The re-upgrade: the same steps again, from the restored state.
     let classical = StateKey::load(&key_path).unwrap();

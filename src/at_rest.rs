@@ -251,6 +251,8 @@ impl StateKey {
         };
         let old = std::fs::read(&target).map_err(|e| cannot(e.to_string()))?;
         let backup = backup_beside(&target, ".before-hybrid", &old).map_err(cannot)?;
+        // The copy's name made durable before the key file is rewritten.
+        sync_dir(&holding_dir(&target)).map_err(cannot)?;
         let hybrid = Identity::generate_pq();
         let mut text = format!(
             "# A post-quantum hybrid (ML-KEM-768 + X25519) identity, added by ikigai-layers {} \
@@ -266,6 +268,9 @@ impl StateKey {
             text.push(b'\n');
         }
         replace(&target, &text).map_err(cannot)?;
+        // The rename made durable before a single file is sealed to the new identity: a power
+        // loss must never keep resealed state while losing the identity it was sealed to.
+        sync_dir(&holding_dir(&target)).map_err(cannot)?;
         let key = StateKey::load(path).map_err(|e| e.0)?;
         eprintln!(
             "ikigai-layers: added a post-quantum hybrid identity on the first line of the state \
@@ -275,6 +280,60 @@ impl StateKey {
         );
         Ok(key)
     }
+}
+
+/// What an upgrade kept that an older release can read and a quantum computer could one day
+/// open: the copies of the state directory (`<state>/.before-hybrid-*/`), the copies of the key
+/// file beside it (`<key>.before-hybrid*`) and any X25519 identity in the key file. Empty when
+/// none remains.
+pub(crate) fn classical_leftovers(state_dir: &Path, key: &StateKey) -> Vec<String> {
+    let mut found: Vec<String> = state_backups(state_dir)
+        .into_iter()
+        .map(|p| format!("{}/", p.display()))
+        .collect();
+    let file = std::fs::canonicalize(key.path()).unwrap_or_else(|_| key.path().to_path_buf());
+    if let (Some(dir), Some(name)) = (file.parent(), file.file_name()) {
+        let prefix = format!("{}.before-hybrid", name.to_string_lossy());
+        let mut copies: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+            .map(|e| e.path())
+            .collect();
+        copies.sort();
+        found.extend(copies.iter().map(|p| p.display().to_string()));
+    }
+    let classical = key
+        .0
+        .identities
+        .iter()
+        .filter(|i| !i.is_post_quantum())
+        .count();
+    if classical > 0 {
+        let lines = if classical == 1 { "line" } else { "lines" };
+        found.push(format!(
+            "the X25519 identity {lines} in {}",
+            key.path().display()
+        ));
+    }
+    found
+}
+
+/// Say, in one line on stderr at every open, what [`classical_leftovers`] found, and what to do
+/// with it once going back to an older release is no longer needed.
+pub(crate) fn remind_leftovers(state_dir: &Path, key: &StateKey) {
+    let found = classical_leftovers(state_dir, key);
+    if found.is_empty() {
+        return;
+    }
+    eprintln!(
+        "ikigai-layers: still kept from before the post-quantum upgrade, sealed to X25519 or \
+         holding an X25519 identity: {}; once you no longer need to go back to an older \
+         release, delete the copies, and drop the X25519 identity from the key file after an \
+         open with `Migration::Reseal` has sealed every file to its first identity",
+        found.join(", ")
+    );
 }
 
 /// Copy `bytes` (what `path` holds) to `<path><suffix>` beside it, `0600`, through a renamed
@@ -616,7 +675,20 @@ pub(crate) fn feed_sealed_classical(text: &str) -> bool {
 /// renamed into place, before anything in it is sealed again, and say so in one line on
 /// stderr. Answers the copy, or `None` when nothing needs it, so a run after a finished one
 /// copies nothing. A name that begins with a dot is never a layer's.
-pub(crate) fn backup_state(state_dir: &Path, files: &[PathBuf]) -> Result<Option<PathBuf>, String> {
+///
+/// When `resuming` (the key file already began with a hybrid identity, so an earlier run did
+/// step one) and a complete copy is already there, that copy is the state as the older release
+/// left it, and a new one would hold files the stopped run had already sealed again: it is
+/// kept, and nothing is copied. A run that starts from an X25519 key (a first upgrade, or one
+/// after a downgrade) always copies, so the newest copy is what to restore.
+pub(crate) fn backup_state(
+    state_dir: &Path,
+    files: &[PathBuf],
+    resuming: bool,
+) -> Result<Option<PathBuf>, String> {
+    if resuming && !state_backups(state_dir).is_empty() {
+        return Ok(None);
+    }
     let mut needed = false;
     for file in files {
         let bytes = match std::fs::read(file) {
@@ -659,6 +731,8 @@ pub(crate) fn backup_state(state_dir: &Path, files: &[PathBuf]) -> Result<Option
     copy_state(state_dir, &partial, true)?;
     std::fs::rename(&partial, &target)
         .map_err(|e| format!("rename {} to {}: {e}", partial.display(), target.display()))?;
+    // The copy's name made durable before a single file in the state is sealed again.
+    sync_dir(state_dir)?;
     eprintln!(
         "ikigai-layers: copied the state directory {} to {} before sealing it to the hybrid \
          identity; that copy is sealed as an older release left it, so delete it once you no \
@@ -667,6 +741,37 @@ pub(crate) fn backup_state(state_dir: &Path, files: &[PathBuf]) -> Result<Option
         target.display()
     );
     Ok(Some(target))
+}
+
+/// The complete copies of the state directory an upgrade kept (not a half-made `.partial`
+/// one), oldest first.
+fn state_backups(state_dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(state_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with(BACKUP_PREFIX)
+                && !name.ends_with(crate::channel::PARTIAL)
+                && e.file_type().is_ok_and(|k| k.is_dir())
+        })
+        .map(|e| e.path())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Make a rename or a new entry in `dir` durable: sync the directory itself (unix; elsewhere a
+/// rename is as durable as the platform makes it).
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| format!("sync {}: {e}", dir.display()))?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// What the name of every copy of the state directory an upgrade with
@@ -713,7 +818,7 @@ fn copy_state(from: &Path, to: &Path, top: bool) -> Result<(), String> {
                 .map_err(|e| format!("write {}: {e}", to.join(&name).display()))?;
         }
     }
-    Ok(())
+    sync_dir(to)
 }
 
 /// Whether a file's first bytes say it is plaintext: non-empty, and not (a prefix of) an age

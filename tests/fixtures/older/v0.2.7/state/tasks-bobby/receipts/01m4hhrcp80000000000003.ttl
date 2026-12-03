@@ -1,0 +1,19 @@
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+@prefix ik: <https://ikigai-rs.dev/ns#> .
+<urn:layer:tasks-bobby:receipt:01m4hhrcp80000000000003> a prov:Activity ;
+	prov:used <urn:layer:tasks-bobby:offer:a> ;
+	prov:wasAssociatedWith <urn:collab:participant:bobby-gonk> ;
+	prov:endedAtTime "2026-10-10T00:00:13.000Z"^^xsd:dateTime ;
+	ik:seq 3 .
+<urn:layer:tasks-bobby:offer:a> a ik:Offer ;
+	dcterms:title "Task canary" ;
+	ik:brief "Do a." ;
+	ik:repository <https://github.com/ikigai-rs/ikigai-layers> ;
+	prov:wasAttributedTo <urn:iki:host:layers:client:6f1c00000000000000000000000000000000000000000000000000000000abcd> ;
+	dcterms:created "2026-10-10T00:00:07.000Z"^^xsd:dateTime ;
+	ik:seq 1 .

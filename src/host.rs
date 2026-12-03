@@ -347,6 +347,9 @@ impl Host {
         // Write hybrid, read everything (ledger #4713): a key whose current identity is X25519
         // is upgraded by the migration and refused without it, before anything is written.
         let upgraded;
+        // A key that already begins with a hybrid identity: an earlier run did step one, or
+        // the operator did it by hand, so a complete copy of the state already there is kept.
+        let resuming = key.is_post_quantum();
         let key = match migration {
             Migration::Reseal => {
                 upgraded = key.upgrade().map_err(ConfigError)?;
@@ -367,7 +370,7 @@ impl Host {
             for name in config.layers.keys() {
                 files.extend(layer_files(&state_dir.join(name)).map_err(ConfigError)?);
             }
-            at_rest::backup_state(state_dir, &files).map_err(ConfigError)?;
+            at_rest::backup_state(state_dir, &files, resuming).map_err(ConfigError)?;
         }
         let mut resealed = 0;
         let epoch = feed::load_or_mint_epoch(state_dir)
@@ -427,6 +430,7 @@ impl Host {
                 key.path().display()
             );
         }
+        at_rest::remind_leftovers(state_dir, key);
         let host = Arc::new_cyclic(|weak| {
             let feeds = FeedShare::new(weak.clone(), &layers);
             Host {
