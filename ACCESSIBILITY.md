@@ -113,6 +113,15 @@ presentation has not been evaluated here.
   joined identity's read fails; and one starting ``ikigai-layers: feed `<layer>`:`` when
   warming a feed's shared copy after a publish fails (the entry stands, and the first reader
   computes the answer).
+- **The upgrade to post-quantum state** (`src/at_rest.rs`, `src/host.rs`, ledger #4713): a
+  plain open over a key file whose first identity is X25519 is refused in one sentence naming
+  the file, the migration option to use and the manual alternative (`age-keygen -pq`). An open
+  with `Migration::Reseal` writes one stderr line per step it ran, each starting
+  `ikigai-layers:`: the hybrid identity added to the key file and where its copy is kept; the
+  state directory copied before resealing, and that the copy can be deleted once going back is
+  not needed; and how many layer state files were sealed again (``1 layer state file``, ``N
+  layer state files``). A key file the host cannot rewrite is refused naming it, why, and the
+  manual step.
 - **Definitions refused at start** (`src/config.rs`): a layer whose `kind` is not one of the
   scheme's keys stops the host with a sentence naming the file, the value and every key it
   accepts: ``<dir>/layers/notes.toml: unknown kind `chat`: a layer's kind is one of talk,
@@ -184,6 +193,7 @@ above; they describe code inspection, not a user evaluation.
 | Feed publisher and concept refusals; Atom and JSON faces | Pass | `tests/feed_layers.rs`: `a_non_publisher_with_a_say_grant_is_refused_naming_the_feed`, `an_entry_subject_outside_the_scheme_is_refused_naming_it`, `an_unknown_concept_is_refused_naming_it`, and the suite's representation tests. Checks content and formats, not a rendered feed reader. |
 | Public join answers, refusals and counts | Pass | `tests/join.rs`: covers non-public layers, denied fingerprints, certificate and address limits (including IPv6 /64), expired identities, bad descriptors, labeled plain answers, three count fields, counts under five and unknown count faces. Does not evaluate reading or navigating the output with assistive technology. |
 | State key refusal guidance | Pass | `tests/at_rest.rs`: `a_key_another_account_can_read_or_write_is_refused_naming_the_chmod`, `a_key_in_a_directory_another_account_can_write_is_refused_naming_the_chmod`, `a_path_with_a_space_is_quoted_in_the_chmod`. Checks command text and quoting on Unix, not user comprehension. |
+| Post-quantum upgrade refusals and stderr lines | Pass | `tests/at_rest.rs`: `an_older_release_state_is_refused_then_upgraded_to_hybrid` checks the refusal names the key file, `Migration::Reseal` and `age-keygen -pq`; `an_x25519_key_the_host_cannot_rewrite_is_refused_with_the_manual_step` checks the manual step; `tests/upgrade.rs` checks the refusal for state from every tag. The stderr lines were read in the test output (`cargo test --test upgrade -- --nocapture`, Cargo 1.100.1), not asserted. Checks wording, not user comprehension. |
 | Machine-readable alternatives | Pass | `tests/json.rs`: write answers, entry and graph JSON-LD, tuple and receipt JSON, unknown faces and `every_json_face_is_declared`; join and feed-layer suites cover their own faces. These are representation checks, not an evaluation of any client's accessible presentation. |
 | Binary line labels, help streams and exit routing | Pass | `git show 92e37d7:src/bin/ikigai-layers.rs`: inspected `run`, `main`, `grants` and `onboard_setup` for labels, help on stdout, errors on stderr and exit codes. Source review only; no manual terminal usability pass. |
 | Binary color and terminal control sequences | Pass | `git show 92e37d7:src/bin/ikigai-layers.rs`: inspected output calls and string literals; no color or terminal control sequences added by the binary. Does not cover arbitrary supplied paths or a terminal's rendering. |
@@ -254,3 +264,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-la
 | 2026-11-25 | Leased reads are cached until the lapse: the receipt line's `lease=` and `recorded=no` are never served stale; no wording changes. |
 | 2026-11-26 | A renew that shortens a lease ends the cached pending listing, so `rd` shows the tuple pending at the new lapse; no wording changes. |
 | 2026-11-26 | The public join's refusal of a request on a connection the host no longer remembers, which says to reconnect. |
+| 2026-12-03 | The post-quantum upgrade: the refusal of an X25519 state key and the migration's stderr lines. |

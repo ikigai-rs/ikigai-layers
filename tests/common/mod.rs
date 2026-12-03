@@ -277,27 +277,38 @@ pub fn write_config(dir: &Scratch) {
     dir.write("enrollment.toml", ENROLLMENT_TOML);
 }
 
-/// The state key a test's host seals with: an age identity written once into `config` (where a
-/// deployment's config home could hold it) and read back, so every open over the same config
-/// directory, a restart included, uses the same key.
+/// The state key a test's host seals with: a post-quantum hybrid age identity
+/// (`AGE-SECRET-KEY-PQ-1…`, the only kind a host seals to, ledger #4713) written once into
+/// `config` (where a deployment's config home could hold it) and read back, so every open over
+/// the same config directory, a restart included, uses the same key.
 pub fn key(config: &Path) -> StateKey {
     let path = config.join("state.key");
     if !path.exists() {
-        write_identity(&path, &age::x25519::Identity::generate());
+        write_identity(&path, &age::pq::Identity::generate());
     }
     StateKey::load(&path).expect("the test identity")
 }
 
-/// `bytes` sealed as the host seals a state file, to the current key in `config` (see [`key`]).
-pub fn sealed(config: &Path, bytes: &[u8]) -> Vec<u8> {
+/// The hybrid identity on the first line of `config`'s key file (see [`key`]), parsed by age
+/// itself.
+pub fn current_identity(config: &Path) -> age::pq::Identity {
     let text = std::fs::read_to_string(config.join("state.key")).unwrap();
-    let identity: age::x25519::Identity = text
-        .lines()
+    text.lines()
         .find(|l| l.starts_with("AGE-SECRET-KEY-"))
         .unwrap()
         .parse()
-        .unwrap();
-    age::encrypt(&identity.to_public(), bytes).unwrap()
+        .unwrap()
+}
+
+/// `bytes` sealed as the host seals a state file, to the current key in `config` (see [`key`]).
+pub fn sealed(config: &Path, bytes: &[u8]) -> Vec<u8> {
+    age::encrypt(&current_identity(config).to_public(), bytes).unwrap()
+}
+
+/// A state file opened by age itself with the current key in `config`: an oracle for what
+/// the host sealed.
+pub fn unsealed(config: &Path, bytes: &[u8]) -> Vec<u8> {
+    age::decrypt(&current_identity(config), bytes).unwrap()
 }
 
 /// `line` sealed as the host seals a feed line: `base64(age(line))`.
@@ -306,12 +317,31 @@ pub fn sealed_line(config: &Path, line: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(sealed(config, line.as_bytes()))
 }
 
+/// An age identity a test writes into a key file: hybrid, or X25519 (the older shape).
+pub trait KeyLine {
+    /// The identity's secret line.
+    fn line(&self) -> String;
+}
+
+impl KeyLine for age::pq::Identity {
+    fn line(&self) -> String {
+        use age::secrecy::ExposeSecret;
+        self.to_string().expose_secret().to_string()
+    }
+}
+
+impl KeyLine for age::x25519::Identity {
+    fn line(&self) -> String {
+        use age::secrecy::ExposeSecret;
+        self.to_string().expose_secret().to_string()
+    }
+}
+
 /// Write `identities` as an age identity file at `path`, the first the current one.
-pub fn write_identities(path: &Path, identities: &[&age::x25519::Identity]) {
-    use age::secrecy::ExposeSecret;
+pub fn write_identities(path: &Path, identities: &[&dyn KeyLine]) {
     let text: String = identities
         .iter()
-        .map(|i| format!("{}\n", i.to_string().expose_secret()))
+        .map(|i| format!("{}\n", i.line()))
         .collect();
     std::fs::write(path, format!("# created by a test\n{text}")).unwrap();
     #[cfg(unix)]
@@ -326,7 +356,7 @@ pub fn set_mode(path: &Path, mode: u32) {
 }
 
 /// Write one identity as an age identity file at `path`.
-pub fn write_identity(path: &Path, identity: &age::x25519::Identity) {
+pub fn write_identity(path: &Path, identity: &dyn KeyLine) {
     write_identities(path, &[identity]);
 }
 

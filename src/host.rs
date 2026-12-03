@@ -344,9 +344,32 @@ impl Host {
         let lock = lock_state(state_dir).map_err(ConfigError)?;
         at_rest::tighten(state_dir).map_err(ConfigError)?;
         let check = KeyCheck::verify(state_dir, key).map_err(ConfigError)?;
+        // Write hybrid, read everything (ledger #4713): a key whose current identity is X25519
+        // is upgraded by the migration and refused without it, before anything is written.
+        let upgraded;
+        let key = match migration {
+            Migration::Reseal => {
+                upgraded = key.upgrade().map_err(ConfigError)?;
+                &upgraded
+            }
+            Migration::None => match key.refuse_classical() {
+                Some(why) => return Err(ConfigError(why)),
+                None => key,
+            },
+        };
         if migration == Migration::None {
             refuse_plaintext(state_dir, config.layers.keys()).map_err(ConfigError)?;
+        } else {
+            let mut files = vec![
+                state_dir.join(at_rest::KEY_CHECK),
+                state_dir.join(crate::onboard::join::LIMITS_FILE),
+            ];
+            for name in config.layers.keys() {
+                files.extend(layer_files(&state_dir.join(name)).map_err(ConfigError)?);
+            }
+            at_rest::backup_state(state_dir, &files).map_err(ConfigError)?;
         }
+        let mut resealed = 0;
         let epoch = feed::load_or_mint_epoch(state_dir)
             .map_err(|e| ConfigError(format!("the feed epoch: {e}")))?;
         let sealer = Sealer::new(key);
@@ -384,6 +407,7 @@ impl Host {
                     &Sealer::migrating(key),
                 )
                 .and_then(|state| reseal_layer(&state))
+                .map(|n| resealed += n)
                 .map_err(|e| ConfigError(format!("layer `{name}` state, sealing it: {e}")))?;
             }
             let state = open_layer(def, &dir, match_budget.clone(), context, &sealer)
@@ -393,6 +417,16 @@ impl Host {
         check
             .settle(key, migration == Migration::Reseal)
             .map_err(ConfigError)?;
+        if resealed > 0 {
+            let files = if resealed == 1 { "file" } else { "files" };
+            eprintln!(
+                "ikigai-layers: sealed {resealed} layer state {files} in {} again to the \
+                 current identity, the first in {}; an identity after it can be removed once \
+                 you no longer need the copies the upgrade kept",
+                state_dir.display(),
+                key.path().display()
+            );
+        }
         let host = Arc::new_cyclic(|weak| {
             let feeds = FeedShare::new(weak.clone(), &layers);
             Host {
@@ -906,6 +940,33 @@ fn refuse_plaintext<'a>(
             first.display()
         )),
     }
+}
+
+/// Every regular file under a layer's directory but intray's `.err` notes (an id and a fixed
+/// sentence, never sealed): what the upgrade checks before copying the state directory.
+fn layer_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("read {}: {e}", dir.display())),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("read {}: {e}", dir.display()))?;
+            let path = entry.path();
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("stat {}: {e}", path.display()))?;
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_file() && path.extension().is_none_or(|x| x != "err") {
+                found.push(path);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Seal again everything in a layer's state not sealed to the current identity (opened with

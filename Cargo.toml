@@ -1,6 +1,6 @@
 [package]
 name = "ikigai-layers"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2021"
 # The toolchain the shared CI's msrv job builds and tests on: the line the ecosystem's other
 # declared crates (ikigai-script, ikigai-log, ikigai-cms-web) hold. Nothing here needs more
@@ -186,8 +186,12 @@ oxrdfio = { version = "0.2.6", optional = true }
 # prefix checks in `at_rest` make harmless). Its low-order recipient check is not needed here:
 # every recipient is the host's own (`Identity::to_public`), never a low-order point. 0.4.0 is
 # the release on core 0.3; 0.5.0 is the release on core 0.4; 0.6.0 is the release on core 0.5 (the cascade, ledger
-# #4656). ⚠ `"0.6.0"` is `<0.7.0`.
-ikigai-encrypt = { version = "0.6.0", default-features = false, optional = true }
+# #4656). **0.7.0 is post-quantum** (ledger #4713): age 0.13 and the hybrid ML-KEM-768 + X25519
+# recipient (`mlkem768x25519`); its `Identity` and `Recipient` are its own `{Pq, X25519}` enums.
+# The host now seals only to a hybrid identity and still opens X25519 files, and
+# `Migration::Reseal` upgrades an X25519 key file (`at_rest`). It needs Rust 1.88, under this
+# crate's `rust-version`. ⚠ `"0.7.0"` is `<0.8.0`.
+ikigai-encrypt = { version = "0.7.0", default-features = false, optional = true }
 # Onboarding (ledger #2009, `onboard`): an entitlement is applied only when its signature verifies
 # against the controller's public key, and the host verifies through ikigai-sign's `urn:sign:verify`,
 # evaluated in a kernel of the host's OWN that no door binds (the pattern `json::Egress` set): the
@@ -272,9 +276,11 @@ oxigraph = { version = "0.5.11", default-features = false, features = ["rdf-12"]
 # The tests' independent oracle for the sealed files: `tests/at_rest.rs` and `tests/common`
 # open what the host wrote, and seal plaintext fixtures, with `age` called directly, so a file
 # the host seals through ikigai-encrypt is checked against age itself, not against the same
-# code that wrote it. The line ikigai-encrypt 0.2.1 takes (`age = "0.11"`), so nothing new is
-# compiled; a dev-dependency adds nothing to a consumer's build. ⚠ `"0.11.1"` is `<0.12.0`.
-age = { version = "0.11.1", default-features = false }
+# code that wrote it. The line ikigai-encrypt 0.7.0 takes (`age = "0.13.0"`), so nothing new is
+# compiled; a dev-dependency adds nothing to a consumer's build. `legacy`: age 0.13 seals to
+# X25519 only with it, and the tests write the older shape (an X25519 file) beside the hybrid
+# one. ⚠ `"0.13.0"` is `<0.14.0`.
+age = { version = "0.13.0", default-features = false, features = ["legacy"] }
 
 # The onboarding tests' controller (and stranger) keys, GENERATED in each test from a seed the
 # test chooses, never a real key: written as PKCS8 and SPKI PEM for ikigai-sign's `urn:sign:sign`

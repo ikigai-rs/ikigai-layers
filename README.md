@@ -1045,7 +1045,7 @@ use serde_json::Value;
 # write("collabs/team.toml", "[[mount]]\nlayer = \"talk\"\nbrian = [\"read\", \"say\"]\n\n\
 #     [[mount]]\nlayer = \"tasks\"\nbrian = [\"read\", \"out\", \"take\"]\n");
 # write("state.key", age::secrecy::ExposeSecret::expose_secret(
-#     &age::x25519::Identity::generate().to_string()));
+#     &age::pq::Identity::generate().to_string()));
 # #[cfg(unix)] {
 #     use std::os::unix::fs::PermissionsExt;
 #     std::fs::set_permissions(config.join("state.key"), std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -1312,15 +1312,16 @@ last stopped: a staged take is one the host's receipts already record.
 
 ### State, sealed at rest
 
-**Every file the host writes under `<state>/{layer}/` is age ciphertext** (age v1, X25519),
-sealed to the host's own key and opened with it, so the files, a backup of them or an image
+**Every file the host writes under `<state>/{layer}/` is age ciphertext** (age v1), sealed
+to the host's own **post-quantum hybrid** key (ML-KEM-768 + X25519, age's `mlkem768x25519`,
+since 0.14.0, ledger #4713) and opened with it, so the files, a backup of them or an image
 of the disk say nothing without the key (ledger #2011). An entry, a receipt (committed or
 staged) and a tuple are each one age file; the feed stays a log of lines, each line one age
 file in base64, so an append is still one synced write and a torn last line is still dropped
 on open. age gives every file its own random file key, wrapped to the host's recipient:
 envelope encryption. File names keep their suffixes; what is in a file says what it is.
 
-- **The key is an age identity file** (`age-keygen -o state.key`), and the host is handed its
+- **The key is an age identity file** (`age-keygen -pq -o state.key`), and the host is handed its
   PATH: `StateKey::load(path)`, then `Host::open(config, state, &key)`. Never an environment
   variable, so a deployment can hand the file over from an in-memory credential store
   (systemd's `LoadCredentialEncrypted`, say). A missing or unreadable file, or one holding no
@@ -1343,6 +1344,29 @@ envelope encryption. File names keep their suffixes; what is in a file says what
   open fails if anything was left behind. A run that stops part-way is resumed by running it
   again. A tuple sealed is a new intray id, so it is stored again and the old copy taken; a
   stop between the two leaves it twice, and the next open keeps one.
+- **Write hybrid, read everything (0.14.0).** The FIRST identity in the file must be a hybrid
+  one (`AGE-SECRET-KEY-PQ-1…`): the host never seals a file to X25519 alone. Identities after it
+  may be X25519, so every file an older release sealed still opens.
+- **Upgrading from any older release (0.3.0 to 0.13.0).** Those releases sealed to an X25519
+  identity, and a plain `Host::open` over such a key file is refused, saying what to do. Open
+  ONCE with `Migration::Reseal`. It runs these steps, each skipped when there is nothing for it
+  to do, each atomic (a temporary file or directory renamed into place), each saying what it
+  did in one line on stderr, so a run that stops part-way is finished by running it again:
+  1. **The key file.** It is copied to `state.key.before-hybrid` beside itself, then written
+     again with a new hybrid identity on its first line and every old line after it. A key
+     file the host cannot rewrite (a read-only credential store) is refused with the manual
+     step: put an `age-keygen -pq` identity first yourself and run the migration again.
+  2. **A copy of the state directory**, `<state>/.before-hybrid-<unix seconds>/`, taken when
+     any file is still sealed to X25519, before any is sealed again. Plaintext from before
+     0.3.0 is not copied: a copy would keep it in the clear.
+  3. **Every file sealed again** to the hybrid identity, as rotation below does.
+
+  Once you no longer need to go back, delete the copies and the X25519 line.
+- **Going back to an older release.** An older release reads neither a hybrid identity nor a
+  hybrid file. Stop the host, put `state.key.before-hybrid` back as the key file, and move the
+  contents of `<state>/.before-hybrid-<…>/` back over the state directory. Anything written
+  after the upgrade is lost: it is sealed to a key the older release cannot use. Opening the
+  newer release again upgrades as the first time did.
 - **Rotation is the same option.** The identity file may hold several identities: files are
   sealed to the FIRST and opened with any. Put the new identity first and keep the old one
   after it, open once with `Migration::Reseal` (everything sealed only to the old identity is
@@ -1364,14 +1388,14 @@ use ikigai_layers::{Host, Migration, StateKey};
 # let (config, state) = (dir.join("config"), dir.join("state"));
 # std::fs::create_dir_all(&config).unwrap();
 # std::fs::write(dir.join("state.key"), age::secrecy::ExposeSecret::expose_secret(
-#     &age::x25519::Identity::generate().to_string())).unwrap();
+#     &age::pq::Identity::generate().to_string())).unwrap();
 # #[cfg(unix)] {
 #     use std::os::unix::fs::PermissionsExt;
 #     std::fs::set_permissions(dir.join("state.key"), std::fs::Permissions::from_mode(0o600)).unwrap();
 #     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 # }
 let key = StateKey::load(dir.join("state.key")).expect("an age identity file");
-// Once, over a directory a host before 0.3.0 wrote (or to rotate the key):
+// Once, over a directory an older release wrote (or to rotate the key):
 let host = Host::open_with(&config, &state, &key, Migration::Reseal).expect("sealed in place");
 drop(host);
 // Every open after that:

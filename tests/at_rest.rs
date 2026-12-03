@@ -120,19 +120,14 @@ fn install(f: &mut Fixture, host: Arc<Host>) {
 }
 
 /// The identity the fixture's key file holds.
-fn identity(config: &Path) -> age::x25519::Identity {
-    let text = std::fs::read_to_string(config.join("state.key")).unwrap();
-    text.lines()
-        .find(|l| l.starts_with("AGE-SECRET-KEY-"))
-        .unwrap()
-        .parse()
-        .unwrap()
+fn identity(config: &Path) -> age::pq::Identity {
+    current_identity(config)
 }
 
 /// Turn a sealed state directory into what a host before 0.3.0 left: every file opened in
 /// place, each feed line opened, each pending tuple renamed to the id of its plaintext, and no
 /// key check.
-fn unseal_all(state: &Path, identity: &age::x25519::Identity) {
+fn unseal_all(state: &Path, identity: &dyn age::Identity) {
     use base64::Engine;
     std::fs::remove_file(state.join(KEY_CHECK)).unwrap();
     for file in files(state) {
@@ -148,14 +143,14 @@ fn unseal_all(state: &Path, identity: &age::x25519::Identity) {
                     let sealed = base64::engine::general_purpose::STANDARD
                         .decode(line)
                         .unwrap();
-                    let opened = age::decrypt(identity, &sealed).unwrap();
+                    let opened = decrypt_with(identity, &sealed);
                     String::from_utf8(opened).unwrap() + "\n"
                 })
                 .collect();
             std::fs::write(&file, text).unwrap();
             continue;
         }
-        let opened = age::decrypt(identity, &bytes).unwrap();
+        let opened = decrypt_with(identity, &bytes);
         if file.extension().is_some_and(|x| x == "tuple") {
             std::fs::remove_file(&file).unwrap();
             let id = ikigai_intray::tuple_id(&opened);
@@ -164,6 +159,16 @@ fn unseal_all(state: &Path, identity: &age::x25519::Identity) {
             std::fs::write(&file, opened).unwrap();
         }
     }
+}
+
+/// `bytes` opened by age itself with `identity`.
+fn decrypt_with(identity: &dyn age::Identity, bytes: &[u8]) -> Vec<u8> {
+    use std::io::Read;
+    let decryptor = age::Decryptor::new_buffered(bytes).unwrap();
+    let mut reader = decryptor.decrypt(std::iter::once(identity)).unwrap();
+    let mut out = Vec::new();
+    reader.read_to_end(&mut out).unwrap();
+    out
 }
 
 fn feed_of(f: &Fixture, layer: &str) -> String {
@@ -460,7 +465,7 @@ fn a_new_key_is_rotated_in_and_the_old_one_dropped() {
     let before = view(&f);
     let parked = park(&mut f);
     let old = identity(f.config.path());
-    let new = age::x25519::Identity::generate();
+    let new = age::pq::Identity::generate();
     let both = f.config.path().join("rotating.key");
     write_identities(&both, &[&new, &old]);
     let rotating = StateKey::load(&both).unwrap();
@@ -491,7 +496,7 @@ fn a_new_key_is_rotated_in_and_the_old_one_dropped() {
 fn private_key(label: &str) -> (Scratch, PathBuf, String) {
     use age::secrecy::ExposeSecret;
     let dir = Scratch::new(label);
-    let identity = age::x25519::Identity::generate();
+    let identity = age::pq::Identity::generate();
     let path = dir.path().join("state.key");
     write_identity(&path, &identity);
     let secret = identity.to_string().expose_secret().to_string();
@@ -578,7 +583,7 @@ fn a_linked_key_is_checked_where_it_lands() {
 fn a_path_with_a_space_is_quoted_in_the_chmod() {
     let dir = Scratch::new("key-quoted");
     let path = dir.path().join("my state.key");
-    write_identity(&path, &age::x25519::Identity::generate());
+    write_identity(&path, &age::pq::Identity::generate());
     set_mode(&path, 0o644);
     let refused = StateKey::load(&path).unwrap_err().0;
     assert!(
@@ -664,7 +669,7 @@ fn a_reseal_moves_tuples_to_new_ids_and_keeps_their_seqs() {
 
     let parked = park(&mut f);
     let old = identity(f.config.path());
-    let new = age::x25519::Identity::generate();
+    let new = age::pq::Identity::generate();
     let both = f.config.path().join("rotating.key");
     write_identities(&both, &[&new, &old]);
     let rotating = StateKey::load(&both).unwrap();
@@ -719,4 +724,400 @@ fn a_reseal_moves_tuples_to_new_ids_and_keeps_their_seqs() {
         age::decrypt(&new, &answer).unwrap(),
         b"what the handler said"
     );
+}
+
+// Post-quantum (ledger #4713): write hybrid, read everything.
+
+/// What age writes for a hybrid recipient, and for an X25519 one, in a file's header.
+const HYBRID: &str = "-> mlkem768x25519 ";
+const CLASSICAL: &str = "-> X25519 ";
+
+/// The recipient stanza lines of an age file's header (not age's random `-grease` ones).
+fn stanzas(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .skip(1)
+        .take_while(|l| !l.starts_with("---"))
+        .filter(|l| {
+            l.starts_with("-> ") && !l.split(' ').nth(1).is_some_and(|t| t.ends_with("-grease"))
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Every sealed file (and feed line) of the layers and the key check, as age headers, skipping
+/// the copies an upgrade keeps.
+fn headers(state: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    use base64::Engine;
+    let mut out = Vec::new();
+    for file in files(state) {
+        if is_lock(&file) || in_backup(state, &file) || file.extension().is_some_and(|x| x == "err")
+        {
+            continue;
+        }
+        let bytes = std::fs::read(&file).unwrap();
+        if bytes.is_empty() {
+            continue;
+        }
+        if file.file_name().is_some_and(|n| n == "feed.log") {
+            for line in String::from_utf8(bytes).unwrap().lines() {
+                let sealed = base64::engine::general_purpose::STANDARD
+                    .decode(line)
+                    .unwrap();
+                out.push((file.clone(), sealed));
+            }
+        } else {
+            out.push((file, bytes));
+        }
+    }
+    assert!(!out.is_empty());
+    out
+}
+
+fn in_backup(state: &Path, file: &Path) -> bool {
+    file.strip_prefix(state)
+        .unwrap()
+        .components()
+        .next()
+        .is_some_and(|c| {
+            c.as_os_str()
+                .to_string_lossy()
+                .starts_with(ikigai_layers::at_rest::BACKUP_PREFIX)
+        })
+}
+
+/// Every state file is sealed to hybrid recipients only, and age opens it with `identity`.
+fn assert_hybrid(state: &Path, identity: &age::pq::Identity) {
+    for (file, bytes) in headers(state) {
+        let kinds = stanzas(&bytes);
+        assert!(
+            !kinds.is_empty() && kinds.iter().all(|s| s.starts_with(HYBRID)),
+            "{}: {kinds:?}",
+            file.display()
+        );
+        decrypt_with(identity, &bytes);
+    }
+}
+
+/// The copies of the state directory an upgrade kept.
+fn backups(state: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(state)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(ikigai_layers::at_rest::BACKUP_PREFIX)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// A new X25519 identity, the older shape: age 0.13 deprecates minting one, and every release
+/// before this one used one.
+#[allow(deprecated)]
+fn x25519_identity() -> age::x25519::Identity {
+    age::x25519::Identity::generate()
+}
+
+/// Turn the fixture's state into what every release from 0.3.0 to 0.13.0 left, built with age
+/// directly: an X25519 identity file (`age-keygen -o`), and every file, feed line and the key
+/// check sealed to its X25519 recipient. Answers the identity.
+fn older_shape(f: &Fixture) -> age::x25519::Identity {
+    use base64::Engine;
+    let state = f.state.path();
+    unseal_all(state, &identity(f.config.path()));
+    let old = x25519_identity();
+    let seal = |bytes: &[u8]| age::encrypt(&old.to_public(), bytes).unwrap();
+    for file in files(state) {
+        let bytes = std::fs::read(&file).unwrap();
+        if is_lock(&file) || bytes.is_empty() || file.extension().is_some_and(|x| x == "err") {
+            continue;
+        }
+        if file.file_name().is_some_and(|n| n == "feed.log") {
+            let text: String = String::from_utf8(bytes)
+                .unwrap()
+                .lines()
+                .map(|l| {
+                    base64::engine::general_purpose::STANDARD.encode(seal(l.as_bytes())) + "\n"
+                })
+                .collect();
+            std::fs::write(&file, text).unwrap();
+        } else if file.extension().is_some_and(|x| x == "tuple") {
+            let sealed = seal(&bytes);
+            std::fs::remove_file(&file).unwrap();
+            let id = ikigai_intray::tuple_id(&sealed);
+            std::fs::write(file.with_file_name(format!("{id}.tuple")), sealed).unwrap();
+        } else {
+            std::fs::write(&file, seal(&bytes)).unwrap();
+        }
+    }
+    std::fs::write(
+        state.join(KEY_CHECK),
+        seal(b"ikigai-layers: this state directory is sealed to this key\n"),
+    )
+    .unwrap();
+    write_identity(&f.config.path().join("state.key"), &old);
+    for (file, bytes) in headers(state) {
+        assert!(
+            stanzas(&bytes).iter().all(|s| s.starts_with(CLASSICAL)),
+            "{}",
+            file.display()
+        );
+    }
+    old
+}
+
+#[test]
+fn every_file_the_host_writes_is_sealed_to_a_hybrid_recipient() {
+    let f = matching_fixture();
+    activity(&f);
+    let key = key(f.config.path());
+    assert!(key.is_post_quantum() && key.recipient().starts_with("age1pq1"));
+    assert_sealed(f.state.path());
+    assert_hybrid(f.state.path(), &identity(f.config.path()));
+}
+
+#[test]
+fn an_older_release_state_is_refused_then_upgraded_to_hybrid() {
+    let mut f = matching_fixture();
+    activity(&f);
+    let before = view(&f);
+    let parked = park(&mut f);
+    let old = older_shape(&f);
+    let key_path = f.config.path().join("state.key");
+    let old_key_text = std::fs::read(&key_path).unwrap();
+    let classical = StateKey::load(&key_path).expect("an older release's key loads");
+    assert!(!classical.is_post_quantum());
+
+    // A plain open refuses, saying what to do, and writes nothing.
+    let refused = refusal(open_with(&f, &classical, Migration::None));
+    assert!(
+        refused.contains("begins with an X25519 identity")
+            && refused.contains("`Migration::Reseal`")
+            && refused.contains("age-keygen -pq")
+            && refused.contains("state.key"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read(&key_path).unwrap(), old_key_text);
+    assert!(backups(f.state.path()).is_empty());
+
+    let host = open_with(&f, &classical, Migration::Reseal).expect("the upgrade");
+    install(&mut f, host);
+    drop(parked);
+    // The key file: a hybrid identity first, the X25519 one after it, and the copy beside it.
+    let upgraded = StateKey::load(&key_path).unwrap();
+    assert!(upgraded.is_post_quantum());
+    let text = std::fs::read_to_string(&key_path).unwrap();
+    assert!(
+        text.contains(&KeyLine::line(&old)),
+        "the old identity is kept"
+    );
+    let copy = f.config.path().join("state.key.before-hybrid");
+    assert_eq!(std::fs::read(&copy).unwrap(), old_key_text);
+    // The state: every file hybrid, a reader sees what it saw, and one copy kept as it was.
+    let hybrid = identity(f.config.path());
+    assert_hybrid(f.state.path(), &hybrid);
+    assert_sealed(f.state.path());
+    assert_eq!(view(&f), before);
+    let kept = backups(f.state.path());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let kept_entry = files(&kept[0].join("talk/graphs"))[0].clone();
+    let kept_bytes = std::fs::read(kept_entry).unwrap();
+    assert!(stanzas(&kept_bytes)[0].starts_with(CLASSICAL));
+    age::decrypt(&old, &kept_bytes).expect("the copy opens with the old key");
+
+    // Idempotent: run again, nothing changes and nothing more is copied.
+    let parked = park(&mut f);
+    let key_now = std::fs::read(&key_path).unwrap();
+    let host = open_with(&f, &upgraded, Migration::Reseal).expect("a second run");
+    install(&mut f, host);
+    drop(parked);
+    assert_eq!(std::fs::read(&key_path).unwrap(), key_now);
+    assert_eq!(backups(f.state.path()), kept);
+    assert_eq!(view(&f), before);
+    // And a plain open works, and writes hybrid.
+    f.reopen();
+    say(&f.kernel, "talk", &participant("bobby"), &message("after")).unwrap();
+    assert_hybrid(f.state.path(), &hybrid);
+}
+
+#[test]
+fn a_hybrid_key_reads_older_x25519_files_without_a_migration_and_writes_hybrid() {
+    let mut f = fixture();
+    activity(&f);
+    let before = view(&f);
+    let parked = park(&mut f);
+    let old = older_shape(&f);
+    // The operator put a hybrid identity first by hand and kept the X25519 one after it.
+    let hybrid = age::pq::Identity::generate();
+    let key_path = f.config.path().join("state.key");
+    write_identities(&key_path, &[&hybrid, &old]);
+    let key = StateKey::load(&key_path).unwrap();
+    let host = open_with(&f, &key, Migration::None).expect("X25519 files open");
+    install(&mut f, host);
+    drop(parked);
+    assert_eq!(view(&f), before);
+    let entry = say(&f.kernel, "talk", &participant("bobby"), &message("new")).unwrap();
+    let id = entry.rsplit(':').next().unwrap();
+    let written = std::fs::read(
+        f.state
+            .path()
+            .join("talk/graphs/bobby")
+            .join(format!("{id}.ttl")),
+    )
+    .unwrap();
+    let kinds = stanzas(&written);
+    assert!(
+        kinds.len() == 1 && kinds[0].starts_with(HYBRID),
+        "{kinds:?}"
+    );
+    age::decrypt(&hybrid, &written).unwrap();
+    assert!(age::decrypt(&old, &written).is_err(), "never X25519 too");
+}
+
+#[test]
+fn an_upgrade_that_stopped_part_way_is_finished_by_running_it_again() {
+    use base64::Engine;
+    let mut f = matching_fixture();
+    activity(&f);
+    let before = view(&f);
+    let parked = park(&mut f);
+    let old = older_shape(&f);
+    let key_path = f.config.path().join("state.key");
+    let old_key_text = std::fs::read(&key_path).unwrap();
+    // A run that stopped after step one: the key file copied and upgraded (here by hand, as
+    // the run would have), a half-made copy of the state directory, one entry and the first
+    // feed line already hybrid, the rest X25519, and a replacement left half-written.
+    std::fs::write(
+        f.config.path().join("state.key.before-hybrid"),
+        &old_key_text,
+    )
+    .unwrap();
+    let hybrid = age::pq::Identity::generate();
+    write_identities(&key_path, &[&hybrid, &old]);
+    let state = f.state.path();
+    let half = state.join(format!(
+        "{}1.partial",
+        ikigai_layers::at_rest::BACKUP_PREFIX
+    ));
+    std::fs::create_dir_all(half.join("talk")).unwrap();
+    std::fs::write(half.join("talk/feed.log"), "half").unwrap();
+    let entry = files(&state.join("talk/graphs"))[0].clone();
+    let opened = age::decrypt(&old, &std::fs::read(&entry).unwrap()).unwrap();
+    std::fs::write(&entry, age::encrypt(&hybrid.to_public(), &opened).unwrap()).unwrap();
+    let feed = state.join("talk/feed.log");
+    let text = std::fs::read_to_string(&feed).unwrap();
+    let mut lines = text.lines();
+    let b64 = &base64::engine::general_purpose::STANDARD;
+    let first = age::decrypt(&old, &b64.decode(lines.next().unwrap()).unwrap()).unwrap();
+    let first = b64.encode(age::encrypt(&hybrid.to_public(), &first).unwrap());
+    let rest: String = lines.map(|l| format!("{l}\n")).collect();
+    std::fs::write(&feed, format!("{first}\n{rest}")).unwrap();
+    std::fs::write(
+        state.join(TASKS).join(".feed.log.partial"),
+        b"age-encryption.org/v1\n-> ",
+    )
+    .unwrap();
+
+    let key = StateKey::load(&key_path).unwrap();
+    let host = open_with(&f, &key, Migration::Reseal).expect("the resumed upgrade");
+    install(&mut f, host);
+    drop(parked);
+    assert_eq!(view(&f), before);
+    assert_hybrid(f.state.path(), &hybrid);
+    assert!(!half.exists(), "the half-made copy is gone");
+    assert_eq!(backups(f.state.path()).len(), 1);
+    // The key step saw a hybrid key and left it, and the copy beside it, alone.
+    assert_eq!(
+        std::fs::read(f.config.path().join("state.key.before-hybrid")).unwrap(),
+        old_key_text
+    );
+    assert_eq!(
+        std::fs::read_to_string(&key_path)
+            .unwrap()
+            .matches("AGE-SECRET-KEY-PQ-1")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_downgrade_restores_the_copies_and_a_second_upgrade_works() {
+    let mut f = matching_fixture();
+    activity(&f);
+    let before = view(&f);
+    let parked = park(&mut f);
+    let old = older_shape(&f);
+    let key_path = f.config.path().join("state.key");
+    let classical = StateKey::load(&key_path).unwrap();
+    drop(open_with(&f, &classical, Migration::Reseal).expect("the upgrade"));
+
+    // The downgrade, as the operator does it for an older release, which reads neither a
+    // hybrid identity nor a hybrid file: the key file's copy back in place, and the state
+    // directory's layers and key check from the copy.
+    std::fs::copy(f.config.path().join("state.key.before-hybrid"), &key_path).unwrap();
+    let state = f.state.path().to_path_buf();
+    let copy = backups(&state).pop().unwrap();
+    for entry in std::fs::read_dir(&copy).unwrap() {
+        let from = entry.unwrap().path();
+        let to = state.join(from.file_name().unwrap());
+        if to.is_dir() {
+            std::fs::remove_dir_all(&to).unwrap();
+        }
+        std::fs::rename(&from, &to).unwrap();
+    }
+    std::fs::remove_dir(&copy).unwrap();
+    // What an older release needs: an X25519-only key file, and every file opening with it.
+    let text = std::fs::read_to_string(&key_path).unwrap();
+    assert!(!text.contains("AGE-SECRET-KEY-PQ-1"));
+    for (file, bytes) in headers(&state) {
+        age::decrypt(&old, &bytes).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    }
+
+    // The re-upgrade: the same steps again, from the restored state.
+    let classical = StateKey::load(&key_path).unwrap();
+    assert!(refusal(open_with(&f, &classical, Migration::None)).contains("X25519"));
+    let host = open_with(&f, &classical, Migration::Reseal).expect("the second upgrade");
+    install(&mut f, host);
+    drop(parked);
+    assert_eq!(view(&f), before);
+    assert_hybrid(f.state.path(), &identity(f.config.path()));
+    assert_eq!(backups(f.state.path()).len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_x25519_key_the_host_cannot_rewrite_is_refused_with_the_manual_step() {
+    let mut f = fixture();
+    let parked = park(&mut f);
+    // A key in a directory this account cannot write (a credential store, say).
+    let store = Scratch::new("read-only-key");
+    let path = store.path().join("state.key");
+    write_identity(&path, &x25519_identity());
+    set_mode(store.path(), 0o500);
+    let key = StateKey::load(&path).unwrap();
+    // A state directory sealed to nothing yet: the key check is what an upgrade would write.
+    std::fs::remove_file(f.state.path().join(KEY_CHECK)).unwrap();
+    let refused = open_with(&f, &key, Migration::Reseal);
+    set_mode(store.path(), 0o700);
+    // Root writes anywhere; then the upgrade simply succeeds.
+    if is_root() {
+        drop(refused.expect("root rewrote it"));
+    } else {
+        let refused = refusal(refused);
+        assert!(
+            refused.contains("cannot be upgraded in place") && refused.contains("age-keygen -pq"),
+            "{refused}"
+        );
+    }
+    drop(parked);
+}
+
+#[cfg(unix)]
+fn is_root() -> bool {
+    // SAFETY: geteuid takes nothing and cannot fail.
+    unsafe { libc::geteuid() == 0 }
 }

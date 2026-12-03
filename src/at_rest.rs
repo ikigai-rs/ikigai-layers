@@ -1,8 +1,10 @@
 //! Layer state, sealed at rest (ledger #2011).
 //!
 //! Every file the host writes under `<state>/{layer}/` holds [age](https://age-encryption.org/v1)
-//! ciphertext (X25519), sealed to the host's own recipient and opened with the host's own
-//! identity, so the files, a backup of them or a disk image are unreadable without the key:
+//! ciphertext sealed to the host's own POST-QUANTUM hybrid recipient (`mlkem768x25519`,
+//! ML-KEM-768 + X25519, ledger #4713) and opened with the host's own identity, so the files, a
+//! backup of them or a disk image are unreadable without the key, now and against a future
+//! quantum computer that records them today:
 //!
 //! - an entry (`graphs/{author}/{id}.ttl`), a receipt (`receipts/{id}.ttl`, and a staged one
 //!   under `receipts/.taking/`) and a tuple (`tuples/inbox/{cid}.tuple`) are each ONE age file;
@@ -14,12 +16,25 @@
 //! envelope encryption. The names keep their old suffixes (`.ttl`, `.tuple`, `.log`): what
 //! is in a file says what it is (a sealed file begins `age-encryption.org/v1`).
 //!
-//! The KEY is an age identity file, as `age-keygen -o` writes it, handed to
+//! The KEY is an age identity file, as `age-keygen -pq -o` writes it, handed to
 //! [`crate::Host::open`] as a PATH ([`StateKey::load`]), so a deployment can hand it over
 //! from an in-memory credential store. It may hold several identities: files are sealed to
 //! the FIRST (the current one) and opened with any. That is rotation: put a new identity first,
 //! keep the old one after it, open the host once with [`Migration::Reseal`] (every file sealed
 //! only to an older identity is sealed again, to the new one), then drop the old line.
+//!
+//! **Write hybrid, read everything.** The current identity must be a hybrid one
+//! (`AGE-SECRET-KEY-PQ-1…`): the host never seals a file to X25519 alone. Any identity after it
+//! may be X25519, so every file an older release sealed (X25519, every release from 0.3.0 to
+//! 0.13.0) still opens. A key file whose FIRST identity is X25519, as every older release used,
+//! is refused by [`crate::Host::open`] with what to do: open once with [`Migration::Reseal`],
+//! which upgrades it in steps ([`crate::Host::open_with`]): it copies the key file
+//! beside itself, writes a new hybrid identity on its first line (the old lines after it), copies
+//! the state directory into `<state>/.before-hybrid-<time>/`, and seals every file again to the
+//! hybrid identity. Each step says what it did in one line on stderr, is atomic (a temporary
+//! file renamed into place) and is skipped when there is nothing for it to do, so a run that
+//! stopped part-way is finished by running it again. An older release cannot read a hybrid
+//! identity or a hybrid file: going back to one means restoring both copies.
 //!
 //! On unix the file and the directory holding it must be closed to every other account
 //! ([`StateKey::load`]): `age-keygen -o` writes a file that is.
@@ -35,16 +50,16 @@
 //! # let dir = std::env::temp_dir().join(format!("ikigai-layers-key-doc-{}", std::process::id()));
 //! # std::fs::create_dir_all(&dir).unwrap();
 //! let path = dir.join("state.key");
-//! // An operator runs `age-keygen -o state.key`; this writes the same file.
+//! // An operator runs `age-keygen -pq -o state.key`; this writes the same file.
 //! std::fs::write(&path, format!("# created by age-keygen\n{}\n",
-//!     ExposeSecret::expose_secret(&Identity::generate().to_string()))).unwrap();
+//!     ExposeSecret::expose_secret(&Identity::generate_pq().to_string()))).unwrap();
 //! # #[cfg(unix)] {
 //! #     use std::os::unix::fs::PermissionsExt;
 //! #     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 //! #     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 //! # }
 //! let key = StateKey::load(&path).expect("an age identity file");
-//! assert!(key.recipient().starts_with("age1"));
+//! assert!(key.recipient().starts_with("age1pq1") && key.is_post_quantum());
 //! // A missing identity is refused, naming the path, never an empty layer.
 //! let missing = StateKey::load(dir.join("absent.key")).unwrap_err();
 //! assert!(missing.0.contains("absent.key") && missing.0.contains("does not exist"));
@@ -117,10 +132,12 @@ impl std::fmt::Debug for StateKey {
 }
 
 impl StateKey {
-    /// Read the age identity file at `path`: one `AGE-SECRET-KEY-1…` per line, blank lines
-    /// and `#` comments skipped, the first the current identity. Refused, naming the path and
-    /// never echoing a line of it: a file that does not exist, cannot be read or holds no
-    /// identity, and a line that is not an X25519 age identity (by its number).
+    /// Read the age identity file at `path`: one identity per line, hybrid
+    /// (`AGE-SECRET-KEY-PQ-1…`) or X25519 (`AGE-SECRET-KEY-1…`), blank lines and `#` comments
+    /// skipped, the first the current identity. Refused, naming the path and never echoing a
+    /// line of it: a file that does not exist, cannot be read or holds no identity, and a line
+    /// that is not an age identity (by its number). An X25519 current identity loads (it is
+    /// what an older release used), and [`crate::Host::open`] refuses to seal to it.
     ///
     /// On unix, also refused before a byte of it is read, with the command that fixes it: a
     /// file owned by neither this account nor root, a file group or others can reach (a
@@ -149,12 +166,14 @@ impl StateKey {
         file.read_to_string(&mut text)
             .map_err(|e| refuse(format!("cannot be read ({e})")))?;
         let identities = ikigai_encrypt::age::parse_identities(&text).map_err(|e| match e {
-            ikigai_encrypt::age::Error::BadKey { line, detail } => refuse(format!(
-                "line {line} is not an X25519 age identity ({detail})"
-            )),
-            ikigai_encrypt::age::Error::NoKeys => {
-                refuse("holds no age identity (expected a line AGE-SECRET-KEY-1…)".to_string())
+            ikigai_encrypt::age::Error::BadKey { line, detail } => {
+                refuse(format!("line {line} is not an age identity ({detail})"))
             }
+            ikigai_encrypt::age::Error::NoKeys => refuse(
+                "holds no age identity (expected a line AGE-SECRET-KEY-PQ-1…, as \
+                 `age-keygen -pq` writes one)"
+                    .to_string(),
+            ),
             // `Error` is non-exhaustive; nothing else is a parse failure today.
             other => refuse(other.to_string()),
         })?;
@@ -172,10 +191,117 @@ impl StateKey {
         &self.0.path
     }
 
-    /// The current recipient (`age1…`): what every file is sealed to now.
+    /// The current recipient (`age1pq1…`, or `age1…` in a key file an older release used):
+    /// what every file is sealed to now.
     pub fn recipient(&self) -> String {
         self.0.recipient.to_string()
     }
+
+    /// Whether the current identity is a post-quantum hybrid one (`AGE-SECRET-KEY-PQ-1…`), the
+    /// only kind [`crate::Host::open`] seals to.
+    pub fn is_post_quantum(&self) -> bool {
+        self.0.recipient.is_post_quantum()
+    }
+
+    /// The refusal of a host open over a key whose current identity is X25519, saying what to
+    /// do; `None` for a hybrid one.
+    pub(crate) fn refuse_classical(&self) -> Option<String> {
+        (!self.is_post_quantum()).then(|| {
+            format!(
+                "the state identity {} begins with an X25519 identity, and this release seals \
+                 layer state only to a post-quantum hybrid identity (ML-KEM-768 + X25519): \
+                 open the host once with the migration option (`Migration::Reseal`), which \
+                 keeps a copy of the key file, adds a hybrid identity on its first line and \
+                 seals every file to it; or put a hybrid identity (`age-keygen -pq`) on the \
+                 first line yourself, keep the old lines after it, and open with \
+                 `Migration::Reseal`",
+                self.path().display()
+            )
+        })
+    }
+
+    /// Step one of the upgrade from an older release: when the current identity is X25519,
+    /// copy the key file to `<file>.before-hybrid` beside it (kept if it already holds the
+    /// same bytes), then write the file again, atomically, with a new hybrid identity on its
+    /// first line and every old line after it, and answer the key read back. A hybrid key is
+    /// answered as it is, so the step runs once. Says what it did in one line on stderr.
+    pub(crate) fn upgrade(&self) -> Result<StateKey, String> {
+        if self.is_post_quantum() {
+            return Ok(self.clone());
+        }
+        let path = self.path();
+        let manual = "add a hybrid identity yourself: run `age-keygen -pq`, put its \
+                      AGE-SECRET-KEY-PQ-1… line first in the key file with the old lines after \
+                      it, and open with `Migration::Reseal` again";
+        let target = std::fs::canonicalize(path)
+            .ok()
+            .filter(|t| t.is_file())
+            .ok_or_else(|| {
+                format!(
+                    "the state identity {} is not a regular file this host can rewrite: {manual}",
+                    path.display()
+                )
+            })?;
+        let cannot = |e: String| {
+            format!(
+                "the state identity {} begins with an X25519 identity and cannot be upgraded \
+                 in place ({e}): {manual}",
+                path.display()
+            )
+        };
+        let old = std::fs::read(&target).map_err(|e| cannot(e.to_string()))?;
+        let backup = backup_beside(&target, ".before-hybrid", &old).map_err(cannot)?;
+        let hybrid = Identity::generate_pq();
+        let mut text = format!(
+            "# A post-quantum hybrid (ML-KEM-768 + X25519) identity, added by ikigai-layers {} \
+             (ledger #4713): the current one.\n# public key: {}\n{}\n# The identity file \
+             before it, kept so the files sealed to it open:\n",
+            env!("CARGO_PKG_VERSION"),
+            hybrid.to_public(),
+            ikigai_encrypt::age::ExposeSecret::expose_secret(&hybrid.to_string()),
+        )
+        .into_bytes();
+        text.extend_from_slice(&old);
+        if !old.ends_with(b"\n") {
+            text.push(b'\n');
+        }
+        replace(&target, &text).map_err(cannot)?;
+        let key = StateKey::load(path).map_err(|e| e.0)?;
+        eprintln!(
+            "ikigai-layers: added a post-quantum hybrid identity on the first line of the state \
+             identity {}, so state is sealed to it from now on; the file as it was is kept at {}",
+            path.display(),
+            backup.display()
+        );
+        Ok(key)
+    }
+}
+
+/// Copy `bytes` (what `path` holds) to `<path><suffix>` beside it, `0600`, through a renamed
+/// temporary file, unless that copy already holds them; when it holds something else, to
+/// `<path><suffix>-<unix seconds>`. Answers the copy.
+fn backup_beside(path: &Path, suffix: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    let mut backup = PathBuf::from(name);
+    match std::fs::read(&backup) {
+        Ok(held) if held == bytes => return Ok(backup),
+        Ok(_) => {
+            let mut stamped = backup.into_os_string();
+            stamped.push(format!("-{}", unix_seconds()));
+            backup = PathBuf::from(stamped);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("read {}: {e}", backup.display())),
+    }
+    replace(&backup, bytes)?;
+    Ok(backup)
+}
+
+fn unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Who a file or directory belongs to and its permission bits.
@@ -374,8 +500,12 @@ impl Sealer {
         }
     }
 
-    /// Seal `plaintext` to the current recipient, as binary age.
+    /// Seal `plaintext` to the current recipient, as binary age. Refused for an X25519 one:
+    /// the host writes hybrid files only ([`crate::Host::open`] refuses such a key first).
     pub(crate) fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>, String> {
+        if let Some(why) = self.key.refuse_classical() {
+            return Err(why);
+        }
         ikigai_encrypt::age::seal(plaintext, std::slice::from_ref(&self.key.0.recipient))
             .map_err(|e| format!("seal: {e}"))
     }
@@ -452,6 +582,137 @@ fn open_with(bytes: &[u8], identities: &[Identity]) -> Result<Vec<u8>, Unsealed>
         ikigai_encrypt::age::Error::NoMatchingKey => Unsealed::NoMatchingKey,
         other => Unsealed::Corrupt(other.to_string()),
     })
+}
+
+/// The stanza age writes for an X25519 recipient.
+const X25519_STANZA: &[u8] = b"-> X25519 ";
+
+/// Whether a file is sealed to an X25519 recipient, as every older release sealed: read from
+/// the header alone, with no key. Plaintext and a torn file are not. (age also writes random
+/// `-grease` stanzas, which name no recipient.)
+pub(crate) fn sealed_classical(bytes: &[u8]) -> bool {
+    // The header is the magic line, then stanzas, each a `-> ` line and its body, then `---`.
+    bytes.starts_with(MAGIC)
+        && bytes
+            .split(|&b| b == b'\n')
+            .skip(1)
+            .take_while(|line| !line.starts_with(b"---"))
+            .any(|line| line.starts_with(X25519_STANZA))
+}
+
+/// [`sealed_classical`] for a feed: any line sealed to an X25519 recipient.
+pub(crate) fn feed_sealed_classical(text: &str) -> bool {
+    text.lines().any(|line| {
+        base64::engine::general_purpose::STANDARD
+            .decode(line)
+            .is_ok_and(|bytes| sealed_classical(&bytes))
+    })
+}
+
+/// Step two of the upgrade from an older release: when any of `files` is sealed to X25519
+/// ([`sealed_classical`]), copy the state directory (all of it but its lock, earlier copies
+/// and any plaintext file, which is never kept in the clear) into
+/// `<state>/.before-hybrid-<unix seconds>/`, through a `.partial` directory
+/// renamed into place, before anything in it is sealed again, and say so in one line on
+/// stderr. Answers the copy, or `None` when nothing needs it, so a run after a finished one
+/// copies nothing. A name that begins with a dot is never a layer's.
+pub(crate) fn backup_state(state_dir: &Path, files: &[PathBuf]) -> Result<Option<PathBuf>, String> {
+    let mut needed = false;
+    for file in files {
+        let bytes = match std::fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("read {}: {e}", file.display())),
+        };
+        let stale = if file.file_name().is_some_and(|n| n == "feed.log") {
+            feed_sealed_classical(&String::from_utf8_lossy(&bytes))
+        } else {
+            sealed_classical(&bytes)
+        };
+        if stale {
+            needed = true;
+            break;
+        }
+    }
+    if !needed {
+        return Ok(None);
+    }
+    // A copy a crashed run left half-made is not a backup.
+    for entry in
+        std::fs::read_dir(state_dir).map_err(|e| format!("read {}: {e}", state_dir.display()))?
+    {
+        let entry = entry.map_err(|e| format!("read {}: {e}", state_dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(BACKUP_PREFIX) && name.ends_with(crate::channel::PARTIAL) {
+            std::fs::remove_dir_all(entry.path())
+                .map_err(|e| format!("remove {}: {e}", entry.path().display()))?;
+        }
+    }
+    let name = format!("{BACKUP_PREFIX}{}", unix_seconds());
+    let mut target = state_dir.join(&name);
+    let mut n = 1;
+    while target.exists() {
+        target = state_dir.join(format!("{name}-{n}"));
+        n += 1;
+    }
+    let partial = PathBuf::from(format!("{}{}", target.display(), crate::channel::PARTIAL));
+    copy_state(state_dir, &partial, true)?;
+    std::fs::rename(&partial, &target)
+        .map_err(|e| format!("rename {} to {}: {e}", partial.display(), target.display()))?;
+    eprintln!(
+        "ikigai-layers: copied the state directory {} to {} before sealing it to the hybrid \
+         identity; that copy is sealed as an older release left it, so delete it once you no \
+         longer need to go back",
+        state_dir.display(),
+        target.display()
+    );
+    Ok(Some(target))
+}
+
+/// What the name of every copy [`backup_state`] makes begins with.
+pub const BACKUP_PREFIX: &str = ".before-hybrid-";
+
+/// Copy the tree at `from` to `to` (`0700` directories, `0600` files); at the top, without the
+/// lock and earlier copies.
+fn copy_state(from: &Path, to: &Path, top: bool) -> Result<(), String> {
+    private_dir(to)?;
+    for entry in std::fs::read_dir(from).map_err(|e| format!("read {}: {e}", from.display()))? {
+        let entry = entry.map_err(|e| format!("read {}: {e}", from.display()))?;
+        let name = entry.file_name();
+        let text = name.to_string_lossy();
+        if top && (text == "host.lock" || text.starts_with(BACKUP_PREFIX)) {
+            continue;
+        }
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("stat {}: {e}", entry.path().display()))?;
+        if kind.is_dir() {
+            copy_state(&entry.path(), &to.join(&name), false)?;
+        } else if kind.is_file() {
+            let bytes = std::fs::read(entry.path())
+                .map_err(|e| format!("read {}: {e}", entry.path().display()))?;
+            // Plaintext from before state was sealed (a release before 0.3.0) is sealed in
+            // place by the same run; a copy of it would keep it in the clear.
+            let plain = if text == "feed.log" {
+                feed_is_plaintext(&String::from_utf8_lossy(&bytes))
+            } else {
+                is_plaintext(&bytes) && !text.ends_with(".err") && !top
+            };
+            if plain {
+                continue;
+            }
+            private_file()
+                .write(true)
+                .create_new(true)
+                .open(to.join(&name))
+                .and_then(|mut file| {
+                    file.write_all(&bytes)?;
+                    file.sync_all()
+                })
+                .map_err(|e| format!("write {}: {e}", to.join(&name).display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether a file's first bytes say it is plaintext: non-empty, and not (a prefix of) an age
