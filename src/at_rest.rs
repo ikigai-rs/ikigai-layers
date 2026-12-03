@@ -669,7 +669,8 @@ pub(crate) fn backup_state(state_dir: &Path, files: &[PathBuf]) -> Result<Option
     Ok(Some(target))
 }
 
-/// What the name of every copy [`backup_state`] makes begins with.
+/// What the name of every copy of the state directory an upgrade with
+/// [`Migration::Reseal`] keeps begins with: `<state>/.before-hybrid-<unix seconds>/`.
 pub const BACKUP_PREFIX: &str = ".before-hybrid-";
 
 /// Copy the tree at `from` to `to` (`0700` directories, `0600` files); at the top, without the
