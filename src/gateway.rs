@@ -61,7 +61,7 @@
 //! # write("participants.ttl", "@prefix ik: <https://ikigai-rs.dev/ns#> .\n<urn:collab:participant:a> a ik:Machine .\n<urn:collab:participant:r> a ik:Machine .\n");
 //! # write("collabs/gw.toml", "[[mount]]\nlayer = \"gateway-a\"\na = [\"read\", \"feed\", \"out\", \"take\"]\nr = [\"read\", \"feed\", \"out\", \"take\"]\n");
 //! # write("state.key", ikigai_encrypt::age::ExposeSecret::expose_secret(
-//! #     &ikigai_encrypt::age::Identity::generate().to_string()));
+//! #     &ikigai_encrypt::age::Identity::generate_pq().to_string()));
 //! # #[cfg(unix)] {
 //! #     use std::os::unix::fs::PermissionsExt;
 //! #     std::fs::set_permissions(config.join("state.key"), std::fs::Permissions::from_mode(0o600)).unwrap();

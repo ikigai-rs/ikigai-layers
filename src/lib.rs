@@ -95,7 +95,7 @@
 //! # let dir = std::env::temp_dir().join(format!("ikigai-layers-doc-{}", std::process::id()));
 //! # let (config, state) = (dir.join("config"), dir.join("state"));
 //! # std::fs::create_dir_all(&config).unwrap();
-//! # let identity = ikigai_encrypt::age::Identity::generate();
+//! # let identity = ikigai_encrypt::age::Identity::generate_pq();
 //! # std::fs::write(dir.join("state.key"),
 //! #     ikigai_encrypt::age::ExposeSecret::expose_secret(&identity.to_string())).unwrap();
 //! # #[cfg(unix)] {

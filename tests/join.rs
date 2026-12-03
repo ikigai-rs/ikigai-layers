@@ -925,14 +925,7 @@ fn limits_text(d: &Door) -> String {
             .join(ikigai_layers::onboard::join::LIMITS_FILE),
     )
     .unwrap();
-    let keys = std::fs::read_to_string(d.config.path().join("state.key")).unwrap();
-    let identity: age::x25519::Identity = keys
-        .lines()
-        .find(|l| l.starts_with("AGE-SECRET-KEY-"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    String::from_utf8(age::decrypt(&identity, &bytes).unwrap()).unwrap()
+    String::from_utf8(unsealed(d.config.path(), &bytes)).unwrap()
 }
 
 fn limits(d: &Door) -> Vec<serde_json::Value> {

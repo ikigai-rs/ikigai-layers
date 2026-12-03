@@ -101,14 +101,7 @@ fn sweep_leases(f: &Fixture, clock: &Arc<ManualClock>) {
 
 /// A state file opened with the test's key (see [`common::sealed`]).
 fn unsealed(f: &Fixture, bytes: &[u8]) -> Vec<u8> {
-    let text = std::fs::read_to_string(f.config.path().join("state.key")).unwrap();
-    let identity: age::x25519::Identity = text
-        .lines()
-        .find(|l| l.starts_with("AGE-SECRET-KEY-"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    age::decrypt(&identity, bytes).unwrap()
+    common::unsealed(f.config.path(), bytes)
 }
 
 /// A read a test issues: its name, the resource and the arguments.
