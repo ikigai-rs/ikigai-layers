@@ -688,16 +688,19 @@ impl Host {
     /// principals pass, so a participant named some other way is not read from disk here.
     /// `now` is read only when the join judges a joined identity, so a request by anyone else
     /// reads no clock (ledger #4689).
+    ///
+    /// `Ok(true)` when it judged the principal (a certificate's own name): the caller's answer
+    /// must then not be cached, or a cache hit would skip this check (ledger #4697).
     pub(crate) fn gate(
         &self,
         principal: &str,
         now: impl FnOnce() -> Option<ikigai_core::Time>,
-    ) -> ikigai_core::Result<()> {
+    ) -> ikigai_core::Result<bool> {
         let Some(fp) = crate::name::Participant::parse(principal)
             .ok()
             .and_then(|p| p.fingerprint().map(str::to_string))
         else {
-            return Ok(());
+            return Ok(false);
         };
         if join::read_deny(&self.config_dir).0.contains(&fp) {
             return Err(join::denied(&fp));
@@ -705,7 +708,7 @@ impl Host {
         if let Some(join) = &self.join {
             join.gate(&fp, principal, now)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn lobby_rate(&self) -> &LobbyRate {

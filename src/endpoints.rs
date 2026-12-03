@@ -53,8 +53,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use ikigai_core::idempotency::{IdempotencyKey, Replay, ReplayScope, IDEMPOTENCY_KEY_ARG};
 use ikigai_core::{
-    ActionSpec, ArgRef, ArgSpec, Description, Endpoint, EndpointSpace, Error, Exact, Invocation,
-    Iri, ReprType, Representation, Request, Result, UriTemplate, Verb,
+    ActionSpec, ArgRef, ArgSpec, Description, Endpoint, EndpointSpace, Error, Exact, Expiry,
+    Invocation, Iri, ReprType, Representation, Request, Result, UriTemplate, Verb,
 };
 use oxrdf::{Literal, Triple};
 
@@ -2912,9 +2912,10 @@ fn take_subject(inv: &Invocation<'_>) -> Result<String> {
     }
 }
 
-#[async_trait]
-impl Endpoint for LayerEndpoint {
-    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+impl LayerEndpoint {
+    /// The verb check and the gate, before anything else: `true` when the gate judged the
+    /// caller, a certificate's own name, whose answer is then never cached.
+    fn admit(&self, inv: &Invocation<'_>) -> Result<bool> {
         let verb = inv.request.verb;
         if !self.action.verbs().contains(&verb) {
             let answered: Vec<String> = self
@@ -2930,11 +2931,15 @@ impl Endpoint for LayerEndpoint {
                 answered.join(", ")
             )));
         }
-        // Admission is operational time, read only when the gate judges a joined identity,
-        // so an authenticated cacheable read stays cacheable.
-        if let (false, Some(principal)) = (self.is_share(), inv.capability.principal()) {
-            self.host().gate(principal, || inv.operational_now())?;
+        // Admission is operational time, read only when the gate judges a joined identity.
+        match (self.is_share(), inv.capability.principal()) {
+            (false, Some(principal)) => self.host().gate(principal, || inv.operational_now()),
+            _ => Ok(false),
         }
+    }
+
+    /// The answer, once [`admit`](Self::admit) has let the request in.
+    async fn answer(&self, inv: &Invocation<'_>) -> Result<Representation> {
         // A write records every due lapse and every retention expiry before it does anything
         // else, under the layer's write lock, in the order they fell due (`record_lapses`,
         // ledgers #4076, #4082); a read never does (ledgers #4075, #4082). A read (Source,
@@ -2997,6 +3002,22 @@ impl Endpoint for LayerEndpoint {
             Action::Scheme => self.scheme(inv),
             Action::FeedGraph => unreachable!("a feed read, handled above"),
         }
+    }
+}
+
+#[async_trait]
+impl Endpoint for LayerEndpoint {
+    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        // Admission is per request (ledger #4697): an answer to a certificate's own name is
+        // never cached, so the gate (the deny list, the idle lapse and the day of a joined
+        // identity's read) runs on every request it makes, and a cache hit cannot skip it.
+        let gated = self.admit(inv)?;
+        let answer = self.answer(inv).await?;
+        Ok(if gated {
+            answer.with_expiry(Expiry::Always)
+        } else {
+            answer
+        })
     }
 
     fn name(&self) -> &str {
@@ -3461,6 +3482,7 @@ struct MultiFeed {
 #[async_trait]
 impl Endpoint for MultiFeed {
     async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        // A feed wait is never cached; the gate runs on every one (ledger #4697).
         if let Some(principal) = inv.capability.principal() {
             self.host.gate(principal, || inv.now())?;
         }

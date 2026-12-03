@@ -1236,13 +1236,14 @@ impl Clock for Moving {
     }
 }
 
-/// Admission through the gate reads operational time (ledger #4689), so a joined identity's
-/// cacheable read (a public layer's shapes and definition), read twice through one kernel, is
-/// served from the cache the second time. On core 0.5.7 it already holds; it pins the read
-/// for when `Invocation::now()` makes an answer uncacheable (ledger #4680). The feed's
-/// entries are not cached at the front, so the gate runs on every one of those.
+/// Admission through the gate is per request (ledger #4697): a joined identity's read of a
+/// cacheable resource (a public layer's shapes and definition) is not cached, so a repeat read
+/// through one kernel, as one open connection makes it, runs the gate again. A repeat read on a
+/// later day records that day, so an identity that reads only these does not lapse while it
+/// reads; one on the same day writes nothing new. The gate reads operational time (ledger
+/// #4689).
 #[test]
-fn a_joined_identitys_read_through_the_gate_stays_cacheable() {
+fn a_joined_identitys_repeat_read_runs_the_gate_and_counts() {
     let d = door();
     publish(&d);
     let (pem, fp) = certificate("alice");
@@ -1253,25 +1254,26 @@ fn a_joined_identitys_read_through_the_gate_stays_cacheable() {
     let kernel =
         Kernel::with_meta_renderer(root_over(&d.host), Arc::new(ikigai_vocab::TurtleRenderer))
             .with_clock(clock.clone());
-    for iri in ["urn:layer:releases:shapes", "urn:layer:releases"] {
+    let set = |millis: u64| clock.0.store(millis, std::sync::atomic::Ordering::SeqCst);
+    for (i, iri) in ["urn:layer:releases:shapes", "urn:layer:releases"]
+        .into_iter()
+        .enumerate()
+    {
+        let day = reading + 2 * i as u64 * DAY;
+        set(day);
         let read = || issue(&kernel, Verb::Source, iri, &[], &held).map(|r| text(&r));
         let first = read().expect("a read");
-        // The gate ran on the operational clock: the read is recorded as its day.
-        assert_eq!(record(&d, &fp)["last_read"], reading, "{iri}");
+        assert_eq!(record(&d, &fp)["last_read"], day, "{iri}");
         let req = request(Verb::Source, iri, &[]);
-        assert!(
-            kernel.is_cached(&req, &held),
-            "{iri}: the second read is cached"
-        );
-        clock
-            .0
-            .store(reading + HOUR, std::sync::atomic::Ordering::SeqCst);
-        assert!(
-            kernel.is_cached(&req, &held),
-            "{iri}: an hour on, still cached"
-        );
+        assert!(!kernel.is_cached(&req, &held), "{iri}: not cached");
+        // Later the same day: the same answer, and the record is unchanged.
+        set(day + HOUR);
         assert_eq!(read().expect("a second read"), first, "{iri}");
-        clock.0.store(reading, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(record(&d, &fp)["last_read"], day, "{iri}");
+        // The next day, the repeat read is that day's read.
+        set(day + DAY + HOUR);
+        assert_eq!(read().expect("a read the next day"), first, "{iri}");
+        assert_eq!(record(&d, &fp)["last_read"], day + DAY, "{iri}");
     }
 }
 
@@ -2263,4 +2265,31 @@ fn a_full_host_forgets_its_oldest_connection_and_refuses_its_request() {
         post_on(&d, &oldest, &pem, &fp, T0 + 1),
         "no longer remembers the connection",
     );
+}
+
+/// Ledger #4697: the deny list is admission on every request, so a fingerprint denied while
+/// its connection is open is refused on that connection's next read, even of an answer the
+/// kernel served it before (a public layer's shapes and definition). One kernel, as one door's
+/// open connection holds.
+#[test]
+fn a_deny_on_an_open_connection_stops_an_answer_it_read_before() {
+    let d = door();
+    publish(&d);
+    let (pem, fp) = certificate("alice");
+    join_as(&d, &pem, &fp, &["releases"]).unwrap();
+    let held = d.minted(&fp);
+    let kernel = d.at(T0 + DAY);
+    for iri in ["urn:layer:releases:shapes", "urn:layer:releases"] {
+        issue(&kernel, Verb::Source, iri, &[], &held).expect("a read before the deny");
+    }
+    d.deny(&fp);
+    for iri in ["urn:layer:releases:shapes", "urn:layer:releases"] {
+        match issue(&kernel, Verb::Source, iri, &[], &held) {
+            Err(Error::Denied(m)) => assert!(m.contains("deny list"), "{iri}: {m}"),
+            other => panic!(
+                "{iri}: served after the deny: {:?}",
+                other.map(|r| text(&r))
+            ),
+        }
+    }
 }
