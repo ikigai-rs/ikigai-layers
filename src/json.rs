@@ -71,8 +71,8 @@ use crate::rdf;
 /// assert_eq!(
 ///     names,
 ///     [
-///         "Activity", "associatedWith", "attempt", "attributedTo", "created", "endedAt",
-///         "leaseResult", "leaseState", "leaseUntil", "seq", "used"
+///         "Activity", "associatedWith", "attempt", "attributedTo", "continueAfter", "created",
+///         "endedAt", "leaseResult", "leaseState", "leaseUntil", "seq", "used"
 ///     ]
 /// );
 /// assert_eq!(terms["seq"]["@id"], "https://ikigai-rs.dev/ns#seq");
@@ -83,6 +83,7 @@ pub const STAMP_CONTEXT: &str = r#"{ "@context": {
   "associatedWith": { "@id": "http://www.w3.org/ns/prov#wasAssociatedWith", "@type": "@id" },
   "attempt": { "@id": "https://ikigai-rs.dev/ns/layers#attempt", "@type": "http://www.w3.org/2001/XMLSchema#integer" },
   "attributedTo": { "@id": "http://www.w3.org/ns/prov#wasAttributedTo", "@type": "@id" },
+  "continueAfter": { "@id": "https://ikigai-rs.dev/ns/layers#continueAfter", "@type": "http://www.w3.org/2001/XMLSchema#integer" },
   "created": { "@id": "http://purl.org/dc/terms/created", "@type": "http://www.w3.org/2001/XMLSchema#dateTime" },
   "endedAt": { "@id": "http://www.w3.org/ns/prov#endedAtTime", "@type": "http://www.w3.org/2001/XMLSchema#dateTime" },
   "leaseResult": { "@id": "https://ikigai-rs.dev/ns/layers#leaseResult", "@type": "@id" },

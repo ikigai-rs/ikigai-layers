@@ -12,7 +12,8 @@
 //!   entitlements.toml            WRITTEN by the host: what verified entitlements grant
 //!                                (crate::onboard), read by the grants generator beside the
 //!                                manifests
-//!   layers.toml                  optional: the host's own options ([`load_match_budget`])
+//!   layers.toml                  optional: the host's own options ([`load_match_budget`],
+//!                                [`load_entries_budget`])
 //!   deny.txt                     optional: fingerprints the public join refuses
 //!   joined/                      WRITTEN by the host: who joined (crate::onboard::join)
 //! ```
@@ -51,6 +52,12 @@ fn err<T>(message: impl Into<String>) -> Result<T, ConfigError> {
 pub const DEFAULT_ENTRY_MAX: usize = 16 * 1024;
 /// The largest bound a definition may set: 1 MiB.
 pub const MAX_ENTRY_MAX: usize = 1024 * 1024;
+
+/// The default byte budget of one entries answer (ledger #4749): 64 KiB. See
+/// [`load_entries_budget`].
+pub const DEFAULT_ENTRIES_MAX_BYTES: usize = 64 * 1024;
+/// The largest entries budget `layers.toml` may set: 16 MiB.
+pub const MAX_ENTRIES_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 /// An access model: what a layer's write verbs do and what state it holds. A model is
 /// code and a layer is configuration, so this set is closed and small.
@@ -978,6 +985,11 @@ fn beside(layers_dir: &Path, file: &str, def: &Path) -> Result<PathBuf, ConfigEr
 
 /// `16384`, `"16KiB"`, `"1MiB"` or `"512B"`, at most [`MAX_ENTRY_MAX`].
 fn parse_size(value: &toml::Value) -> Result<usize, String> {
+    parse_size_within(value, MAX_ENTRY_MAX)
+}
+
+/// A size as [`parse_size`] reads it, at most `max` bytes.
+fn parse_size_within(value: &toml::Value, max: usize) -> Result<usize, String> {
     let bytes = match value {
         toml::Value::Integer(n) if *n > 0 => *n as u64,
         toml::Value::String(s) => {
@@ -999,8 +1011,8 @@ fn parse_size(value: &toml::Value) -> Result<usize, String> {
         }
         _ => return Err("must be a positive integer or a size string".into()),
     };
-    if bytes == 0 || bytes > MAX_ENTRY_MAX as u64 {
-        return Err(format!("{bytes} is outside 1..={MAX_ENTRY_MAX} bytes"));
+    if bytes == 0 || bytes > max as u64 {
+        return Err(format!("{bytes} is outside 1..={max} bytes"));
     }
     Ok(bytes as usize)
 }
@@ -1486,6 +1498,7 @@ struct HostToml {
     matching: Option<MatchToml>,
     onboard: Option<OnboardToml>,
     join: Option<JoinToml>,
+    entries: Option<EntriesToml>,
     /// Read and checked by [`load_admins`]; named here so the host's strict read of the file
     /// accepts it.
     #[allow(dead_code)]
@@ -1568,6 +1581,42 @@ pub struct OnboardConfig {
     pub trust_dir: PathBuf,
     /// When the door reads `trust_dir`.
     pub trust_reload: TrustReload,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntriesToml {
+    max_bytes: Option<toml::Value>,
+}
+
+/// The byte budget of every entries answer on this host, from the `[entries]` table of
+/// [`HOST_FILE`] (ledger #4749):
+///
+/// ```toml
+/// # layers.toml
+/// [entries]
+/// max_bytes = "64KiB"   # or 65536; "512B", "KiB" and "MiB" units, at most 16MiB
+/// ```
+///
+/// Absent (the file, the table or the key), it is [`DEFAULT_ENTRIES_MAX_BYTES`]. It bounds
+/// `entries`, `graph:{slug}` and `entry-metadata` on top of their count (`limit=` or `last=`):
+/// it counts each entry's own Turtle document, an answer ends at the last whole entry that
+/// fits and says where to continue (`layers:continueAfter`), and an entry larger than the
+/// whole budget is refused as `OverBudget` with its size, never cut.
+pub fn load_entries_budget(dir: &Path) -> Result<usize, ConfigError> {
+    let path = dir.join(HOST_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(DEFAULT_ENTRIES_MAX_BYTES),
+        Err(e) => return err(format!("read {}: {e}", path.display())),
+    };
+    let at = path.display();
+    let parsed: HostToml = toml::from_str(&text).map_err(|e| ConfigError(format!("{at}: {e}")))?;
+    match parsed.entries.and_then(|entries| entries.max_bytes) {
+        None => Ok(DEFAULT_ENTRIES_MAX_BYTES),
+        Some(value) => parse_size_within(&value, MAX_ENTRIES_MAX_BYTES)
+            .map_err(|e| ConfigError(format!("{at}: `entries.max_bytes` {e}"))),
+    }
 }
 
 #[derive(Deserialize)]

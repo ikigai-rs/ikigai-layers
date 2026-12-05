@@ -796,3 +796,123 @@ fn concept_and_author_filters_apply_before_the_page_limit() {
     );
     assert!(page.contains(&entry), "{page}");
 }
+
+// ---- last= and the byte budget on a feed (ledger #4749) -----------------------------------
+
+#[test]
+fn last_on_a_feed_counts_back_through_concept_and_type_in_every_face() {
+    let f = feed_fixture();
+    let first = publish(&f, "First", &[PATCH]);
+    let second = publish(&f, "Second", &[FEATURE]);
+    let third = publish(&f, "Third", &[RELEASE]);
+    let fourth = publish(&f, "Fourth", &[FEATURE]);
+    for face in ["text/turtle", "application/ld+json", "application/atom+xml"] {
+        // The newest two of the layer.
+        let newest = source(
+            &f.kernel,
+            ENTRIES,
+            &[("last", "2"), ("as", face)],
+            &reader("bobby"),
+        );
+        assert!(
+            newest.find(&third).unwrap() < newest.find(&fourth).unwrap(),
+            "{face}: {newest}"
+        );
+        assert!(
+            !newest.contains(&first) && !newest.contains(&second),
+            "{face}: {newest}"
+        );
+        // The newest two that reach `release`: the patch, then the release, not the features.
+        let released = source(
+            &f.kernel,
+            ENTRIES,
+            &[("concept", RELEASE), ("last", "2"), ("as", face)],
+            &reader("chris"),
+        );
+        assert!(
+            released.find(&first).unwrap() < released.find(&third).unwrap(),
+            "{face}: {released}"
+        );
+        assert!(
+            !released.contains(&second) && !released.contains(&fourth),
+            "{face}: {released}"
+        );
+        let one = source(
+            &f.kernel,
+            ENTRIES,
+            &[("concept", RELEASE), ("last", "1"), ("as", face)],
+            &reader("chris"),
+        );
+        assert!(
+            one.contains(&third) && !one.contains(&first),
+            "{face}: {one}"
+        );
+        if face == "application/atom+xml" {
+            assert_eq!(newest.matches("<entry>").count(), 2, "{newest}");
+            assert_eq!(one.matches("<entry>").count(), 1, "{one}");
+        }
+    }
+    let from = source(
+        &f.kernel,
+        ENTRIES,
+        &[
+            ("concept", FEATURE),
+            ("from", &participant("brian")),
+            ("last", "1"),
+        ],
+        &reader("bobby"),
+    );
+    assert!(from.contains(&fourth) && !from.contains(&second), "{from}");
+    // Two readers asking the same last= share one computation, as for after=.
+    let computed = f.host.feed_computations(LAYER);
+    let a = source(&f.kernel, ENTRIES, &[("last", "3")], &reader("bobby"));
+    let b = source(&f.kernel, ENTRIES, &[("last", "3")], &reader("chris"));
+    assert_eq!(a, b);
+    assert_eq!(f.host.feed_computations(LAYER), computed + 1);
+}
+
+#[test]
+fn the_byte_budget_ends_a_feed_answer_in_every_face_and_says_where_to_continue() {
+    let mut f = feed_fixture();
+    let entries: Vec<String> = (1..=3)
+        .map(|i| publish(&f, &format!("Entry {i}"), &[RELEASE]))
+        .collect();
+    let sizes: Vec<usize> = entries
+        .iter()
+        .map(|iri| source(&f.kernel, iri, &[], &reader("bobby")).len())
+        .collect();
+    let budget = sizes[0] + sizes[1] + sizes[2] / 2;
+    f.config
+        .write("layers.toml", &format!("[entries]\nmax_bytes = {budget}\n"));
+    f.reopen();
+    let note = format!(
+        "Truncated: the next entry would pass this host's entries budget of {budget} bytes. \
+         Continue with after=2."
+    );
+    for args in [vec![], vec![("concept", RELEASE)]] {
+        let turtle = source(&f.kernel, ENTRIES, &args, &reader("bobby"));
+        assert!(turtle.starts_with(&format!("# {note}\n")), "{turtle}");
+        assert!(
+            turtle.contains(&entries[1]) && !turtle.contains(&entries[2]),
+            "{turtle}"
+        );
+        let mut atom_args = args.clone();
+        atom_args.push(("as", "application/atom+xml"));
+        let atom = source(&f.kernel, ENTRIES, &atom_args, &reader("bobby"));
+        assert!(atom.contains(&format!("<!-- {note} -->")), "{atom}");
+        assert_eq!(atom.matches("<entry>").count(), 2, "{atom}");
+        assert!(!atom.contains(&entries[2]), "{atom}");
+        // The note sits before the root element, after any XML declaration.
+        assert!(
+            atom.find("<!--").unwrap() < atom.find("<feed").unwrap(),
+            "{atom}"
+        );
+        let mut rest_args = args.clone();
+        rest_args.push(("after", "2"));
+        let rest = source(&f.kernel, ENTRIES, &rest_args, &reader("bobby"));
+        assert!(
+            rest.contains(&entries[2]) && !rest.contains("Truncated"),
+            "{rest}"
+        );
+    }
+}
