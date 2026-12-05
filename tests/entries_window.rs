@@ -407,8 +407,8 @@ fn an_entry_sent_at_exactly_entry_max_is_answered_at_the_smallest_budget() {
     }
 }
 
-/// The host writes an entry with its own prefixes and escapes, so what a writer sent within
-/// `entry_max` can be larger stored. With a budget set, `say` refuses one no answer could hold,
+/// The host writes an entry with full IRIs and escapes its literals' tabs, newlines, quotes
+/// and control characters, so what a writer sent within `entry_max` can be larger stored. With a budget set, `say` refuses one no answer could hold,
 /// with both sizes, rather than accept an entry no entries read can answer.
 #[test]
 fn with_a_budget_say_refuses_an_entry_whose_stored_form_would_pass_it() {
@@ -431,6 +431,34 @@ fn with_a_budget_say_refuses_an_entry_whose_stored_form_would_pass_it() {
         detail.contains(&format!("budget of {budget} bytes")) && detail.contains("stored"),
         "{detail}"
     );
+    // Newlines, quotes and control characters, under the host's own prefix only: escaping
+    // grows each past the overhead, and the refusal names escaping as the cause. Each body is
+    // under the shape's 4000 characters, in a `'''` literal, where quotes need no escaping as
+    // sent.
+    for (what, body) in [
+        ("newlines", "\n".repeat(3988)),
+        ("quotes", "\"".repeat(3988)),
+        ("control characters", "\u{1}".repeat(3988)),
+    ] {
+        let content = format!(
+            "@prefix ik: <{IK}> .\n<urn:layer:new> a ik:Message ; ik:body '''x{body}x''' .\n"
+        );
+        assert!(content.len() <= largest, "{what}: {}", content.len());
+        let (name, detail) = refused_argument(say(&f.kernel, "talk", &author(), &content));
+        assert_eq!(name, "content", "{what}");
+        assert!(
+            detail.contains(&format!("budget of {budget} bytes")),
+            "{what}: {detail}"
+        );
+        assert!(
+            detail.ends_with(
+                "send a smaller entry (the host stores newlines, quotes and control characters \
+                 in literals escaped, which can grow them several times, and writes full IRIs \
+                 in place of your prefixes)"
+            ),
+            "{what}: {detail}"
+        );
+    }
     // Nothing was stored, and an ordinary entry is still taken.
     assert!(seqs(&read(&f, ENTRIES, &[]).unwrap()).is_empty());
     say(&f.kernel, "talk", &author(), &message("fits")).unwrap();

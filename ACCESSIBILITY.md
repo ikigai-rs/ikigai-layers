@@ -51,7 +51,8 @@ presentation has not been evaluated here.
   set, `say` refuses an entry whose stored form would pass it, as `invalid-argument` on
   `content`: ``stored, stamped, this entry would be 8396 bytes, more than this host's entries
   budget of 6144 bytes, so no entries answer of layer `example` could hold it: send a smaller
-  entry (the host writes full IRIs, not your prefixes)``.
+  entry (the host stores newlines, quotes and control characters in literals escaped, which can
+  grow them several times, and writes full IRIs in place of your prefixes)``.
 - **Feed answers** (`src/feeds/`): a feed layer's entries also come as Atom 1.0 XML
   (`as=application/atom+xml`), written from the SELECT's rows by a stylesheet (a missing title
   is written `(untitled)`), and its graph and scheme as JSON-LD and JSON.

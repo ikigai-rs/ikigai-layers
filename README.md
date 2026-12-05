@@ -123,11 +123,14 @@ max_bytes = "64KiB"   # or 65536; B, KiB or MiB, at most 16MiB
 stamped: its prefix header, its IRI, `ik:seq`, `prov:wasAttributedTo` and `dcterms:created`.
 So `max_bytes` must be at least the largest `entry_max` of any layer on the host plus 2048
 bytes (`config::ENTRY_STORED_OVERHEAD`); a smaller one is refused when the host opens, naming
-the values. At that size an entry sent at `entry_max` fits once stored. The host does not keep
-a writer's own prefixes and escapes some characters (a tab is stored as `\t`), so an entry can
-grow by more than that; with a budget set, `say` refuses an entry whose stored form would pass
-it, as `invalid-argument` on `content`, naming both sizes. So every entry the host accepts
-fits in one answer. (An entry stored before the budget was set, or under an older, larger
+the values. That overhead covers the prefix header, the IRI and the stamps for content whose
+literals need no escaping: at that size such an entry sent at `entry_max` fits once stored. It
+does not cover escaping. The host stores a literal's newlines, quotes and control characters
+escaped (`\n`, `\"`, `\u0001`), which can grow an entry several times over (a body of control
+characters about six times), and it writes full IRIs in place of a writer's own prefixes. So
+with a budget set, `say` refuses an entry whose stored form would pass it, as
+`invalid-argument` on `content`, naming both sizes and those causes. Every entry the host
+accepts fits in one answer. (An entry stored before the budget was set, or under an older, larger
 `entry_max`, can still be over it; see below.)
 
 The budget counts each entry's own Turtle document (for `entry-metadata`, each entry's

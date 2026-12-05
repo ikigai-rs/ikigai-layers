@@ -56,12 +56,15 @@ pub const MAX_ENTRY_MAX: usize = 1024 * 1024;
 /// The largest entries budget `layers.toml` may set: 16 MiB.
 pub const MAX_ENTRIES_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-/// What the host adds to an entry when it stores it, at most, for content written with full
-/// IRIs or the host's own prefixes (ledger #4749): its prefix header, the entry's IRI and the
-/// three stamps (`ik:seq`, `prov:wasAttributedTo`, `dcterms:created`). An entries budget must
-/// be at least `entry_max` plus this, so an entry sent at `entry_max` fits once stored. A
-/// writer's own prefixes are not kept (the host writes full IRIs), so content that relies on
-/// them can grow more; `say` refuses an entry whose stored form passes the budget.
+/// What the host adds to an entry when it stores it, at most (ledger #4749): its prefix
+/// header, the entry's IRI and the three stamps (`ik:seq`, `prov:wasAttributedTo`,
+/// `dcterms:created`), for content written with full IRIs or the host's own prefixes whose
+/// literals need no escaping. An entries budget must be at least `entry_max` plus this. It
+/// does not bound escaping: the host stores a literal's newlines, quotes and control
+/// characters escaped (`\n`, `\"`, `\u0001`), which can grow an entry several times over,
+/// and it writes full IRIs in place of a writer's own prefixes. With a budget configured,
+/// `say` refuses an entry whose stored form passes the budget, so every accepted entry still
+/// fits in one answer.
 pub const ENTRY_STORED_OVERHEAD: usize = 2048;
 
 /// An access model: what a layer's write verbs do and what state it holds. A model is

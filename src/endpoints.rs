@@ -2950,7 +2950,9 @@ fn fits_budget(def: &LayerDef, stamped: &[Triple], budget: Option<usize>) -> Res
     Err(channel::invalid(format!(
         "stored, stamped, this entry would be {stored} bytes, more than this host's entries \
          budget of {budget} bytes, so no entries answer of layer `{}` could hold it: send a \
-         smaller entry (the host writes full IRIs, not your prefixes)",
+         smaller entry (the host stores newlines, quotes and control characters in literals \
+         escaped, which can grow them several times, and writes full IRIs in place of your \
+         prefixes)",
         def.name
     )))
 }
