@@ -114,7 +114,7 @@ holds only the ciphertext:
 ```
 
 Stored, the host adds its three stamps as for any entry (README.md:549-553). The `seal:`
-namespace is a proposal; it could equally be terms in `ik:` or `layers:` (`vocabulary.ttl`).
+namespace is a proposal; it could equally be terms in `ik:` or `layers:` (`src/vocabulary.ttl`).
 
 The proposed closed shape, within the subset validator's constructs already in use
 (`gateway/layers/gateway.shapes.ttl:64-69` uses `sh:datatype xsd:base64Binary`,
@@ -610,7 +610,7 @@ comparison step, the envelope, sealing and opening, verdicts, and the vectors.
 
 ### Order of work, in items of about 45 minutes
 
-1. **ikigai-layers:** `seal:` terms in `vocabulary.ttl`, a shipped sealed shape and context, a
+1. **ikigai-layers:** `seal:` terms in `src/vocabulary.ttl`, a shipped sealed shape and context, a
    test that a sealed channel admits a `seal:Sealed` entry and refuses a plaintext one.
 2. **ikigai-layers:** the `sealed = true` option and its refusals at open, `layers:sealed` in the
    description, and the README section.

@@ -4,7 +4,7 @@ use oxrdf::{NamedNode, NamedOrBlankNode, Term, Triple};
 use oxttl::{TurtleParser, TurtleSerializer};
 
 /// Layer-specific vocabulary terms used in resource descriptions, as Turtle.
-pub const VOCABULARY: &str = include_str!("../vocabulary.ttl");
+pub const VOCABULARY: &str = include_str!("vocabulary.ttl");
 
 /// This crate's vocabulary namespace (`layers:`).
 pub const LAYERS: &str = "https://ikigai-rs.dev/ns/layers#";
