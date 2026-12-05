@@ -56,6 +56,14 @@ pub const MAX_ENTRY_MAX: usize = 1024 * 1024;
 /// The largest entries budget `layers.toml` may set: 16 MiB.
 pub const MAX_ENTRIES_MAX_BYTES: usize = 16 * 1024 * 1024;
 
+/// What the host adds to an entry when it stores it, at most, for content written with full
+/// IRIs or the host's own prefixes (ledger #4749): its prefix header, the entry's IRI and the
+/// three stamps (`ik:seq`, `prov:wasAttributedTo`, `dcterms:created`). An entries budget must
+/// be at least `entry_max` plus this, so an entry sent at `entry_max` fits once stored. A
+/// writer's own prefixes are not kept (the host writes full IRIs), so content that relies on
+/// them can grow more; `say` refuses an entry whose stored form passes the budget.
+pub const ENTRY_STORED_OVERHEAD: usize = 2048;
+
 /// An access model: what a layer's write verbs do and what state it holds. A model is
 /// code and a layer is configuration, so this set is closed and small.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1599,8 +1607,11 @@ struct EntriesToml {
 /// only, exactly as before this key existed. It is off by default because readers built before
 /// it page forward until a page is shorter than `limit=` and then stop, so a page cut short by
 /// bytes would look to them like the end of the layer. A later release turns a default on.
-/// When set, it must be at least the largest `entry_max` of any layer, so every entry this host
-/// accepts fits in one answer; a smaller one is refused here, naming both values. It bounds
+/// When set, it must be at least the largest `entry_max` of any layer plus
+/// [`ENTRY_STORED_OVERHEAD`], so an entry sent at `entry_max` fits once stored; a smaller one is
+/// refused here, naming the values. `say` also refuses an entry whose stored form would pass
+/// the budget (content relying on its own prefixes can grow more), so every entry this host
+/// accepts fits in one answer. It bounds
 /// `entries`, `graph:{slug}` and `entry-metadata` on top of their count (`limit=` or `last=`):
 /// it counts each entry's own Turtle document, an answer ends at the last whole entry that
 /// fits and says where to continue (`layers:continueAfter`), and an entry larger than the
@@ -1624,12 +1635,14 @@ pub fn load_entries_budget(
     let max_bytes = parse_size_within(&value, MAX_ENTRIES_MAX_BYTES)
         .map_err(|e| ConfigError(format!("{at}: `entries.max_bytes` {e}")))?;
     if let Some(def) = layers.values().max_by_key(|d| d.entry_max) {
-        if max_bytes < def.entry_max {
+        let needed = def.entry_max + ENTRY_STORED_OVERHEAD;
+        if max_bytes < needed {
             return err(format!(
                 "{at}: `entries.max_bytes` is {max_bytes} bytes, less than the entry_max of \
-                 layer `{}`, {} bytes, so an entry this host accepts could not fit in one \
-                 answer; raise max_bytes to at least {} or lower that layer's entry_max",
-                def.name, def.entry_max, def.entry_max
+                 layer `{}`, {} bytes, plus the {ENTRY_STORED_OVERHEAD} bytes the host adds when \
+                 it stores an entry, so an entry this host accepts could not fit in one answer; \
+                 raise max_bytes to at least {needed} or lower that layer's entry_max",
+                def.name, def.entry_max
             ));
         }
     }

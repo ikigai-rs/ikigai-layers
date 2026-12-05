@@ -1,5 +1,5 @@
 # A feed layer's entries, newest last. Concept values arrive as RDF bindings; only
-# generated variable names and checked integer page bounds enter the query text.
+# generated variable names and checked integers (page bounds, sequence numbers) enter the query text.
 # Aggregate optional text per entry before paging, even if its shapes allow several values.
 # Keep the optional match outside the alternatives: one empty row describes an empty feed.
 PREFIX rss: <http://purl.org/rss/1.0/>
@@ -19,7 +19,7 @@ WHERE {
            dcterms:issued ?issued ; dc:creator ?creator .
     OPTIONAL { ?entry rss:title ?entryTitle }
     OPTIONAL { ?entry content:encoded ?entryContent }
-    FILTER(?seq > __AFTER__)
+    FILTER(__SEQ__)
     FILTER(__FILTER__)
   }
 }

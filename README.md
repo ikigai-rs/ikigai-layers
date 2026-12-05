@@ -95,7 +95,7 @@ out of the view's cache and saved data. The door checks `read-metadata` and `rea
 
 ### Reading the newest entries, and the byte budget
 
-Since 0.14.1 (ledger #4749), `entries`, `entry-metadata` and `graph:{slug}` take `last=N`
+Since the release after 0.13.0 (0.14.x; ledger #4749), `entries`, `entry-metadata` and `graph:{slug}` take `last=N`
 (1 to 1000): the newest N entries, still oldest first, with no need to know the current
 sequence number. With `from=`, `type=` or `concept=` it counts the newest N that match.
 `last=` stands alone: given with `after=` or `limit=` it is refused as `invalid-argument`
@@ -119,10 +119,16 @@ follow `layers:continueAfter` first; a later release turns a default on. A host 
 max_bytes = "64KiB"   # or 65536; B, KiB or MiB, at most 16MiB
 ```
 
-`max_bytes` must be at least the largest `entry_max` of any layer on the host, so every entry
-the host accepts fits in one answer; a smaller one is refused when the host opens, naming both
-values. (An entry stored under an older, larger `entry_max` can still be over the budget; see
-below.)
+`entry_max` counts the bytes a writer sends, but the host stores an entry re-serialized and
+stamped: its prefix header, its IRI, `ik:seq`, `prov:wasAttributedTo` and `dcterms:created`.
+So `max_bytes` must be at least the largest `entry_max` of any layer on the host plus 2048
+bytes (`config::ENTRY_STORED_OVERHEAD`); a smaller one is refused when the host opens, naming
+the values. At that size an entry sent at `entry_max` fits once stored. The host does not keep
+a writer's own prefixes and escapes some characters (a tab is stored as `\t`), so an entry can
+grow by more than that; with a budget set, `say` refuses an entry whose stored form would pass
+it, as `invalid-argument` on `content`, naming both sizes. So every entry the host accepts
+fits in one answer. (An entry stored before the budget was set, or under an older, larger
+`entry_max`, can still be over it; see below.)
 
 The budget counts each entry's own Turtle document (for `entry-metadata`, each entry's
 triples as N-Triples), whatever face is asked for. An answer holds whole entries only. When
@@ -152,7 +158,7 @@ The newest sequence number, without any bodies, is `entry-metadata last=1` (unde
 `read-metadata`); `entries last=1` answers the newest entry itself. No separate head
 resource is needed.
 
-**An older host** (0.14.0 and before) declares no `last=` and ignores it: it answers from the
+**An older host** (any release without this change: 0.13.0 and before) declares no `last=` and ignores it: it answers from the
 start of the layer, as if `after=0`, and does not refuse it. A client that does not know the
 host's version can check that the endpoint's description (`Meta`) declares `last=` before
 relying on it. An older host has no byte budget, so its answers never carry

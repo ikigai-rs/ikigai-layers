@@ -874,35 +874,17 @@ fn last_on_a_feed_counts_back_through_concept_and_type_in_every_face() {
 #[test]
 fn the_byte_budget_ends_a_feed_answer_in_every_face_and_says_where_to_continue() {
     let mut f = feed_fixture();
+    // About a kilobyte each stored, so a budget (at least entry_max and the stored overhead)
+    // holds two and a half.
     let entries: Vec<String> = (1..=3)
-        .map(|i| publish(&f, &format!("Entry {i}"), &[RELEASE]))
+        .map(|i| publish(&f, &format!("Entry {i} {}", "x".repeat(900)), &[RELEASE]))
         .collect();
     let sizes: Vec<usize> = entries
         .iter()
         .map(|iri| source(&f.kernel, iri, &[], &reader("bobby")).len())
         .collect();
     let budget = sizes[0] + sizes[1] + sizes[2] / 2;
-    // A host refuses a budget below its largest entry_max, so every layer's is lowered first.
-    let dir = f.config.path().join("layers");
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_none_or(|e| e != "toml") {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path).unwrap();
-        let kept: Vec<&str> = text
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("entry_max"))
-            .collect();
-        std::fs::write(
-            &path,
-            format!("entry_max = \"256B\"\n{}\n", kept.join("\n")),
-        )
-        .unwrap();
-    }
-    f.config
-        .write("layers.toml", &format!("[entries]\nmax_bytes = {budget}\n"));
-    f.reopen();
+    with_budget(&mut f, budget);
     let note = format!(
         "Truncated: the next entry would pass this host's entries budget of {budget} bytes. \
          Continue with after=2."
@@ -932,5 +914,177 @@ fn the_byte_budget_ends_a_feed_answer_in_every_face_and_says_where_to_continue()
             rest.contains(&entries[2]) && !rest.contains("Truncated"),
             "{rest}"
         );
+    }
+}
+
+/// Every layer's `entry_max` lowered to 1 byte (a host refuses a budget below its largest plus
+/// the stored overhead), then `layers.toml` says `[entries] max_bytes = budget`.
+fn with_budget(f: &mut Fixture, budget: usize) {
+    assert!(
+        budget > ikigai_layers::config::ENTRY_STORED_OVERHEAD,
+        "{budget}"
+    );
+    let dir = f.config.path().join("layers");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("entry_max"))
+            .collect();
+        std::fs::write(&path, format!("entry_max = \"1B\"\n{}\n", kept.join("\n"))).unwrap();
+    }
+    f.config
+        .write("layers.toml", &format!("[entries]\nmax_bytes = {budget}\n"));
+    f.reopen();
+}
+
+/// Publish an entry about `concept` with a body of `pad` bytes.
+fn publish_padded(f: &Fixture, title: &str, concept: &str, pad: usize) -> String {
+    let content = format!(
+        "@prefix ik: <{IK}> .\n@prefix dcterms: <http://purl.org/dc/terms/> .\n\
+         <urn:layer:new> a ik:Message ; dcterms:subject <{concept}> ; dcterms:title \"{title}\" ; \
+         ik:body \"{}\" .\n",
+        "x".repeat(pad)
+    );
+    text(
+        &issue(
+            &f.kernel,
+            Verb::Sink,
+            "urn:layer:releases:say",
+            &[("content", &content)],
+            &publisher(),
+        )
+        .unwrap(),
+    )
+}
+
+/// The entry IRIs an Atom answer holds, in order.
+fn atom_entries(atom: &str) -> Vec<String> {
+    atom.split("<entry>")
+        .skip(1)
+        .map(|entry| {
+            let start = entry.find("<id>").expect("an entry id") + "<id>".len();
+            let end = entry.find("</id>").expect("an entry id");
+            entry[start..end].to_string()
+        })
+        .collect()
+}
+
+/// Ten entries, seqs 1..=10: about `release` at the odd ones and `feature` at the even ones.
+fn alternating(f: &Fixture, pad: usize) -> Vec<String> {
+    (1..=10)
+        .map(|i| {
+            let concept = if i % 2 == 1 { RELEASE } else { FEATURE };
+            publish_padded(f, &format!("Entry {i}"), concept, pad)
+        })
+        .collect()
+}
+
+/// The Atom face filters by `concept=` only: `from=` and `type=` with it are refused naming
+/// `as`, as before, with or without a budget and with `last=` too, never answered with other
+/// entries.
+#[test]
+fn atom_with_from_or_type_is_refused_naming_as_with_or_without_a_budget() {
+    let mut f = feed_fixture();
+    alternating(&f, 900);
+    let brian = participant("brian");
+    let class = format!("{IK}Message");
+    let refusals = |f: &Fixture| {
+        for args in [
+            vec![("from", brian.as_str())],
+            vec![("type", class.as_str())],
+            vec![("from", brian.as_str()), ("last", "2")],
+            vec![
+                ("type", class.as_str()),
+                ("concept", RELEASE),
+                ("after", "3"),
+            ],
+        ] {
+            let mut atom_args = args.clone();
+            atom_args.push(("as", "application/atom+xml"));
+            match issue(
+                &f.kernel,
+                Verb::Source,
+                ENTRIES,
+                &atom_args,
+                &reader("chris"),
+            ) {
+                Err(Error::InvalidArgument { name, detail }) => {
+                    assert_eq!(name, "as", "{args:?}");
+                    assert!(detail.contains("from= and type="), "{args:?}: {detail}");
+                }
+                other => panic!("{args:?}: expected InvalidArgument, got {other:?}"),
+            }
+            // The graph faces take them.
+            source(&f.kernel, ENTRIES, &args, &reader("chris"));
+        }
+    };
+    refusals(&f);
+    with_budget(&mut f, ikigai_layers::config::ENTRY_STORED_OVERHEAD + 1);
+    refusals(&f);
+}
+
+/// The Atom face of `concept=` answers exactly the entries reaching it, by `ik:seq`, with or
+/// without a budget; with one, its cursor continues from the last entry the page holds, so
+/// following it reads every matching entry once, in order.
+#[test]
+fn atom_with_a_concept_answers_exactly_its_entries_and_follows_its_cursor() {
+    let mut f = feed_fixture();
+    let said = alternating(&f, 900);
+    let pick = |seqs: &[usize]| seqs.iter().map(|s| said[s - 1].clone()).collect::<Vec<_>>();
+    let atom = |f: &Fixture, args: &[(&str, &str)]| {
+        let mut args = args.to_vec();
+        args.push(("as", "application/atom+xml"));
+        source(&f.kernel, ENTRIES, &args, &reader("chris"))
+    };
+    // No budget: exactly the matching entries, and nothing says it was cut.
+    for (args, expected) in [
+        (vec![("concept", RELEASE)], pick(&[1, 3, 5, 7, 9])),
+        (vec![("concept", FEATURE), ("last", "2")], pick(&[8, 10])),
+        (
+            vec![("concept", RELEASE), ("after", "4"), ("limit", "2")],
+            pick(&[5, 7]),
+        ),
+        (vec![("last", "3")], pick(&[8, 9, 10])),
+    ] {
+        let answer = atom(&f, &args);
+        assert_eq!(atom_entries(&answer), expected, "{args:?}: {answer}");
+        assert!(!answer.contains("Truncated"), "{args:?}: {answer}");
+    }
+    // A budget of two whole entries and part of a third.
+    let size = |f: &Fixture, iri: &str| source(&f.kernel, iri, &[], &reader("chris")).len();
+    let budget = size(&f, &said[0]) + size(&f, &said[2]) + size(&f, &said[4]) / 2;
+    with_budget(&mut f, budget);
+    for (concept, kept) in [(RELEASE, [1, 3, 5, 7, 9]), (FEATURE, [2, 4, 6, 8, 10])] {
+        let mut read = Vec::new();
+        let mut after: Option<String> = None;
+        loop {
+            let mut args = vec![("concept", concept)];
+            if let Some(a) = &after {
+                args.push(("after", a.as_str()));
+            }
+            let answer = atom(&f, &args);
+            let page = atom_entries(&answer);
+            assert!(!page.is_empty() && page.len() <= 2, "{args:?}: {answer}");
+            read.extend(page.iter().cloned());
+            let Some(at) = answer.find("Continue with after=") else {
+                break;
+            };
+            let rest = &answer[at + "Continue with after=".len()..];
+            let next = rest[..rest.find('.').unwrap()].to_string();
+            // The cursor is the last entry the page holds.
+            let last = said
+                .iter()
+                .position(|iri| *iri == page[page.len() - 1])
+                .unwrap()
+                + 1;
+            assert_eq!(next, last.to_string(), "{answer}");
+            after = Some(next);
+        }
+        assert_eq!(read, pick(&kept), "{concept}");
     }
 }

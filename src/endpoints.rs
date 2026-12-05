@@ -1127,7 +1127,12 @@ impl LayerEndpoint {
                 Window::Last(_) => (0, u64::MAX),
             };
             let rows = self
-                .select(inv, &concepts, after, candidates, SPARQL_JSON)
+                .select(
+                    inv,
+                    &concepts,
+                    feeds::entries_query(&concepts, after, candidates),
+                    SPARQL_JSON,
+                )
                 .await?;
             let rows: serde_json::Value = serde_json::from_str(&rows).map_err(|e| {
                 Error::Endpoint(format!(
@@ -1152,36 +1157,45 @@ impl LayerEndpoint {
         if asked != ATOM {
             return self.entries_where(inv, keep).await;
         }
-        // Atom: the window and the budget decide which entries, by their stored Turtle; the
-        // SELECT then answers exactly that run of them, which its concept filter keeps whole.
-        let budget = self.host().entries_budget().unwrap_or(usize::MAX);
-        let fitted = {
+        // Atom: the window, the metadata filters and the budget decide which entries, by the
+        // index and their stored Turtle; the SELECT then answers exactly those, by `ik:seq`.
+        // With no budget nothing is measured, so no entry is opened only to be counted.
+        let budget = self.host().entries_budget();
+        let (seqs, continue_after) = {
             let channel = self.state.channel().read().expect("channel lock");
             let page = window.select(channel.entries().iter().filter(|m| keep(m)));
-            fit(
-                self.layer(),
-                &page,
-                budget,
-                |meta| {
-                    channel
-                        .turtle(meta)
-                        .map(|t| t.len())
-                        .map_err(Error::Endpoint)
-                },
-                |size| *size,
-            )?
-        };
-        let (after, limit) = match (fitted.kept.first(), window) {
-            (Some(&(first, _)), _) => (first - 1, fitted.kept.len() as u64),
-            (None, Window::After { after, limit }) => (after, limit),
-            // Nothing to answer: past every sequence number.
-            (None, Window::Last(_)) => (i64::MAX as u64, 1),
+            match budget {
+                None => (page.iter().map(|m| m.seq).collect::<Vec<_>>(), None),
+                Some(budget) => {
+                    let fitted = fit(
+                        self.layer(),
+                        &page,
+                        budget,
+                        |meta| {
+                            channel
+                                .turtle(meta)
+                                .map(|t| t.len())
+                                .map_err(Error::Endpoint)
+                        },
+                        |size| *size,
+                    )?;
+                    (
+                        fitted.kept.iter().map(|&(seq, _)| seq).collect(),
+                        fitted.continue_after,
+                    )
+                }
+            }
         };
         let rows = self
-            .select(inv, &concepts, after, limit, SPARQL_XML)
+            .select(
+                inv,
+                &concepts,
+                feeds::entries_query_in(&concepts, &seqs),
+                SPARQL_XML,
+            )
             .await?;
         let mut atom = feeds::atom_from_rows(&rows)?;
-        if let Some(after) = fitted.continue_after {
+        if let (Some(after), Some(budget)) = (continue_after, budget) {
             let note = format!(
                 "<!-- Truncated: the next entry would pass this host's entries budget of \
                  {budget} bytes. Continue with after={after}. -->\n"
@@ -1202,23 +1216,19 @@ impl LayerEndpoint {
             .depends_on(self.say_thread()))
     }
 
-    /// The rows of the entries SELECT, over the graph, in `media`.
+    /// The rows of `query` (an entries SELECT for `concepts`), over the graph, in `media`.
     async fn select(
         &self,
         inv: &Invocation<'_>,
         concepts: &[String],
-        after: u64,
-        limit: u64,
+        query: String,
         media: &str,
     ) -> Result<String> {
         let request = Request::new(
             Verb::Source,
             Iri::parse("urn:sparql:select").expect("a constant IRI"),
         )
-        .with_arg(
-            "query",
-            ArgRef::Inline(feeds::entries_query(concepts, after, limit).into_bytes()),
-        )
+        .with_arg("query", ArgRef::Inline(query.into_bytes()))
         .with_arg(
             "bindings",
             ArgRef::Inline(feeds::entries_bindings(concepts).into_bytes()),
@@ -1566,6 +1576,7 @@ impl LayerEndpoint {
         let created = xsd_date_time(now);
         let stamped = draft.stamp(&iri, &author, &created, seq);
         admit(self.def(), &stamped)?;
+        fits_budget(self.def(), &stamped, self.host().entries_budget())?;
         let answer = named(&iri, as_json);
         // Recorded only now that the entry is decided: a refusal above stored nothing, and
         // its token stays free for a retry.
@@ -1702,6 +1713,7 @@ impl LayerEndpoint {
         let created = xsd_date_time(now);
         let stamped = draft.stamp(&iri, &author, &created, seq);
         admit(self.def(), &stamped)?;
+        fits_budget(self.def(), &stamped, self.host().entries_budget())?;
         self.state
             .channel()
             .write()
@@ -2920,6 +2932,27 @@ impl Fresh {
             (Fresh::Forever, Fresh::Forever) => Fresh::Forever,
         }
     }
+}
+
+/// Refuse a channel entry whose stored Turtle (what every entries answer counts) is larger
+/// than the host's entries budget, when one is set (ledger #4749): `entry_max` bounds the bytes
+/// the writer sent, but the host stores the entry re-serialized and stamped, which can be
+/// larger, and an entry no answer could hold must not be accepted. With no budget there is
+/// nothing to fit and nothing is measured.
+fn fits_budget(def: &LayerDef, stamped: &[Triple], budget: Option<usize>) -> Result<()> {
+    let Some(budget) = budget else {
+        return Ok(());
+    };
+    let stored = rdf::to_turtle(stamped).len();
+    if stored <= budget {
+        return Ok(());
+    }
+    Err(channel::invalid(format!(
+        "stored, stamped, this entry would be {stored} bytes, more than this host's entries \
+         budget of {budget} bytes, so no entries answer of layer `{}` could hold it: send a \
+         smaller entry (the host writes full IRIs, not your prefixes)",
+        def.name
+    )))
 }
 
 /// Admission: the stamped entry must conform to the layer's closed shapes, judged by

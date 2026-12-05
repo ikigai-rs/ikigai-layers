@@ -31,7 +31,8 @@ fn reader() -> Capability {
     )
 }
 
-/// Say `n` messages on the fixture's `talk`, answering their IRIs in feed order.
+/// Say `n` messages on the fixture's `talk`, answering their IRIs in feed order. Each is about
+/// a kilobyte stored, so a budget (at least `entry_max` plus the stored overhead) holds a few.
 fn say_many(f: &Fixture, n: usize) -> Vec<String> {
     (1..=n)
         .map(|i| {
@@ -39,7 +40,7 @@ fn say_many(f: &Fixture, n: usize) -> Vec<String> {
                 &f.kernel,
                 "talk",
                 &author(),
-                &message(&format!("message {i}")),
+                &message(&format!("message {i} {}", "x".repeat(600))),
             )
             .unwrap()
         })
@@ -105,9 +106,11 @@ fn lower_entry_max(f: &Fixture, size: &str) {
 }
 
 /// The fixture again with `layers.toml` saying `[entries] max_bytes = budget`, and every layer's
-/// `entry_max` at 256 bytes (entries already said stay as they are).
+/// `entry_max` at 1 byte (entries already said stay as they are), so the smallest budget a host
+/// takes is [`config::ENTRY_STORED_OVERHEAD`] and one more byte.
 fn with_budget(f: &mut Fixture, budget: usize) {
-    lower_entry_max(f, "256B");
+    assert!(budget > config::ENTRY_STORED_OVERHEAD, "{budget}");
+    lower_entry_max(f, "1B");
     f.config
         .write("layers.toml", &format!("[entries]\nmax_bytes = {budget}\n"));
     f.reopen();
@@ -300,7 +303,7 @@ fn there_is_no_budget_unless_layers_toml_sets_one() {
     for (table, bytes) in [
         ("[entries]\nmax_bytes = \"1MiB\"\n", Some(1024 * 1024)),
         ("[entries]\nmax_bytes = 65536\n", Some(65536)),
-        ("[entries]\nmax_bytes = \"16KiB\"\n", Some(16384)),
+        ("[entries]\nmax_bytes = \"18KiB\"\n", Some(18432)),
         ("[entries]\n", None),
         ("[match]\nbudget_ms = 100\n", None),
     ] {
@@ -332,20 +335,27 @@ fn there_is_no_budget_unless_layers_toml_sets_one() {
 }
 
 #[test]
-fn a_budget_below_the_largest_entry_max_is_refused_at_load_naming_both() {
+fn a_budget_below_the_largest_entry_max_and_the_overhead_is_refused_at_load_naming_both() {
     let f = fixture();
     let layers = config::load_layers(f.config.path()).unwrap();
     let largest = layers.values().map(|d| d.entry_max).max().unwrap();
+    let needed = largest + config::ENTRY_STORED_OVERHEAD;
+    for below in [largest - 1, largest, needed - 1] {
+        f.config
+            .write("layers.toml", &format!("[entries]\nmax_bytes = {below}\n"));
+        let e = config::load_entries_budget(f.config.path(), &layers)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains(&format!("is {below} bytes"))
+                && e.contains(&format!("{largest} bytes"))
+                && e.contains(&format!("at least {needed}")),
+            "{e}"
+        );
+    }
     f.config.write(
         "layers.toml",
-        &format!("[entries]\nmax_bytes = {}\n", largest - 1),
-    );
-    let e = config::load_entries_budget(f.config.path(), &layers)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        e.contains(&format!("is {} bytes", largest - 1)) && e.contains(&format!("{largest} bytes")),
-        "{e}"
+        &format!("[entries]\nmax_bytes = {largest}\n"),
     );
     // The host does not open on it.
     let opened = ikigai_layers::Host::open(f.config.path(), f.state.path(), &key(f.config.path()));
@@ -353,15 +363,81 @@ fn a_budget_below_the_largest_entry_max_is_refused_at_load_naming_both() {
         opened.is_err(),
         "the host opened with a budget below entry_max"
     );
-    // Equal to it is allowed.
-    f.config.write(
-        "layers.toml",
-        &format!("[entries]\nmax_bytes = {largest}\n"),
-    );
+    // Exactly entry_max and the overhead is allowed.
+    f.config
+        .write("layers.toml", &format!("[entries]\nmax_bytes = {needed}\n"));
     assert_eq!(
         config::load_entries_budget(f.config.path(), &layers).unwrap(),
-        Some(largest)
+        Some(needed)
     );
+}
+
+/// `entry_max` counts the bytes a writer sends; the budget counts the entry as stored, with the
+/// host's prefix header, its IRI and its stamps. At the smallest budget a host takes, an entry
+/// sent at exactly `entry_max` is still answered, whole.
+#[test]
+fn an_entry_sent_at_exactly_entry_max_is_answered_at_the_smallest_budget() {
+    let mut f = fixture();
+    let entry_max = 1024;
+    lower_entry_max(&f, "1KiB");
+    let budget = entry_max + config::ENTRY_STORED_OVERHEAD;
+    f.config
+        .write("layers.toml", &format!("[entries]\nmax_bytes = {budget}\n"));
+    f.reopen();
+    assert_eq!(f.host.entries_budget(), Some(budget));
+    let pad = entry_max - message("").len();
+    let content = message(&"x".repeat(pad));
+    assert_eq!(content.len(), entry_max);
+    let iri = say(&f.kernel, "talk", &author(), &content).unwrap();
+    // One byte more is the layer's to refuse, as before.
+    let over = message(&"x".repeat(pad + 1));
+    let (name, _) = refused_argument(say(&f.kernel, "talk", &author(), &over));
+    assert_eq!(name, "content");
+    let stored = size_of(&f, &iri);
+    assert!(
+        stored > entry_max,
+        "the stored form is the larger: {stored}"
+    );
+    assert!(stored <= budget, "{stored} > {budget}");
+    for args in [vec![], vec![("last", "1")]] {
+        let answer = read(&f, ENTRIES, &args).unwrap();
+        assert_eq!(seqs(&answer), [1], "{args:?}");
+        assert_eq!(continue_after(&answer), None, "{args:?}");
+        assert_eq!(answer, read(&f, &iri, &[]).unwrap(), "{args:?}: whole");
+    }
+}
+
+/// The host writes an entry with its own prefixes and escapes, so what a writer sent within
+/// `entry_max` can be larger stored. With a budget set, `say` refuses one no answer could hold,
+/// with both sizes, rather than accept an entry no entries read can answer.
+#[test]
+fn with_a_budget_say_refuses_an_entry_whose_stored_form_would_pass_it() {
+    let mut f = fixture();
+    let largest = 4096;
+    lower_entry_max(&f, "4KiB");
+    let budget = largest + config::ENTRY_STORED_OVERHEAD;
+    f.config
+        .write("layers.toml", &format!("[entries]\nmax_bytes = {budget}\n"));
+    f.reopen();
+    // Each tab is one byte sent and two (`\t`) stored.
+    let body = "\t".repeat(3990);
+    let content = format!(
+        "@prefix ik: <{IK}> .\n<urn:layer:new> a ik:Message ; ik:body \"\"\"{body}\"\"\" .\n"
+    );
+    assert!(content.len() <= largest);
+    let (name, detail) = refused_argument(say(&f.kernel, "talk", &author(), &content));
+    assert_eq!(name, "content");
+    assert!(
+        detail.contains(&format!("budget of {budget} bytes")) && detail.contains("stored"),
+        "{detail}"
+    );
+    // Nothing was stored, and an ordinary entry is still taken.
+    assert!(seqs(&read(&f, ENTRIES, &[]).unwrap()).is_empty());
+    say(&f.kernel, "talk", &author(), &message("fits")).unwrap();
+    // With no budget, the same entry is taken, as before.
+    std::fs::remove_file(f.config.path().join("layers.toml")).unwrap();
+    f.reopen();
+    say(&f.kernel, "talk", &author(), &content).unwrap();
 }
 
 #[test]
@@ -474,11 +550,11 @@ fn the_budget_ends_an_answer_on_an_entry_boundary_and_says_where_to_continue() {
 #[test]
 fn an_entry_larger_than_the_budget_is_refused_with_its_size() {
     let mut f = fixture();
-    let small = say(&f.kernel, "talk", &author(), &message("small")).unwrap();
+    let small = say(&f.kernel, "talk", &author(), &message(&"s".repeat(1200))).unwrap();
     // Said while the layer's entry_max allowed it; `with_budget` then lowers entry_max below it,
     // as a host whose entry_max was lowered since.
-    let large = say(&f.kernel, "talk", &author(), &message(&"x".repeat(3000))).unwrap();
-    let after = say(&f.kernel, "talk", &author(), &message("after")).unwrap();
+    let large = say(&f.kernel, "talk", &author(), &message(&"x".repeat(3900))).unwrap();
+    let after = say(&f.kernel, "talk", &author(), &message(&"a".repeat(1200))).unwrap();
     let large_size = size_of(&f, &large);
     let budget = size_of(&f, &small) + size_of(&f, &after) + 100;
     assert!(large_size > budget);
@@ -506,7 +582,7 @@ fn an_entry_larger_than_the_budget_is_refused_with_its_size() {
         }
     }
     // Read alone, it is whole; and after it, the read goes on.
-    assert!(read(&f, &large, &[]).unwrap().contains(&"x".repeat(3000)));
+    assert!(read(&f, &large, &[]).unwrap().contains(&"x".repeat(3900)));
     let rest = read(&f, ENTRIES, &[("after", "2")]).unwrap();
     assert_eq!(seqs(&rest), [3]);
     assert_eq!(
@@ -520,11 +596,12 @@ fn an_entry_larger_than_the_budget_is_refused_with_its_size() {
 #[test]
 fn the_metadata_is_bounded_the_same_way() {
     let mut f = fixture();
-    say_many(&f, 4);
-    with_budget(&mut f, 600);
+    say_many(&f, 20);
+    let budget = config::ENTRY_STORED_OVERHEAD + 1;
+    with_budget(&mut f, budget);
     let meta = read(&f, METADATA, &[]).unwrap();
     let held = seqs(&meta);
-    assert!(!held.is_empty() && held.len() < 4, "{meta}");
+    assert!(!held.is_empty() && held.len() < 20, "{meta}");
     let last_held = *held.last().unwrap();
     assert_eq!(
         continue_after(&meta),
