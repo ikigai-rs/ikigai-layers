@@ -70,6 +70,12 @@ pub const SH_CLOSED: &str = "http://www.w3.org/ns/shacl#closed";
 /// `sh:targetClass`.
 pub const SH_TARGET_CLASS: &str = "http://www.w3.org/ns/shacl#targetClass";
 
+/// `layers:continueAfter`: on an entries answer the byte budget ended early, the `after=` to
+/// read the rest from (ledger #4749).
+pub fn layers_continue_after() -> String {
+    format!("{LAYERS}continueAfter")
+}
+
 /// `ik:seq`: an entry's place in its layer's feed, stamped by the host.
 pub fn ik_seq() -> String {
     format!("{IK}seq")

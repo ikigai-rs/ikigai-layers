@@ -46,10 +46,10 @@ Layers are inspired by Daniel Suarez's novel *Daemon*
 | `urn:layer:{layer}:scheme` | Source | a feed's SKOS concept scheme ([Feeds](#feeds)) | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:context` | Source | the egress context (JSON-LD, no `@vocab`) | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:say` | Sink | append one entry; answers its IRI | `urn:cap:layer:say:{layer}` |
-| `urn:layer:{layer}:entries` | Source | entries `after=` a sequence, `from=` a participant, `type=` a class | `urn:cap:layer:read:{layer}` |
-| `urn:layer:{layer}:entry-metadata` | Source | entry IRIs, sequence numbers, authors, creation times and reply links | `urn:cap:layer:read-metadata:{layer}` |
+| `urn:layer:{layer}:entries` | Source | entries `after=` a sequence or the `last=` few, `from=` a participant, `type=` a class ([Reading the newest entries](#reading-the-newest-entries-and-the-byte-budget)) | `urn:cap:layer:read:{layer}` |
+| `urn:layer:{layer}:entry-metadata` | Source | entry IRIs, sequence numbers, authors, creation times and reply links, `after=` a sequence or the `last=` few | `urn:cap:layer:read-metadata:{layer}` |
 | `urn:layer:{layer}:entry:{id}` | Source | one entry (never changes) | `urn:cap:layer:read:{layer}` |
-| `urn:layer:{layer}:graph:{slug}` | Source | one author's entries | `urn:cap:layer:read:{layer}` |
+| `urn:layer:{layer}:graph:{slug}` | Source | one author's entries, `after=` a sequence or the `last=` few | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:latest` | Source | the newest entry `about=` an IRI that nothing supersedes | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:tuples` | Sink | `out`: drop one tuple; answers its subject | `urn:cap:layer:out:{layer}` |
 | `urn:layer:{layer}:tuples` | Source | `rd`: the pending tuples (or one, or, where the layer sets `match = true`, those a `match=` ASK holds for); `state=taken`: the receipts | `urn:cap:layer:read:{layer}` |
@@ -93,6 +93,80 @@ A view can keep this metadata for navigation and counts. When a viewer opens an 
 read its IRI directly from the layer door under the viewer's `read` grant. Keep entry text
 out of the view's cache and saved data. The door checks `read-metadata` and `read` independently.
 
+### Reading the newest entries, and the byte budget
+
+Since the release after 0.13.0 (0.14.x; ledger #4749), `entries`, `entry-metadata` and `graph:{slug}` take `last=N`
+(1 to 1000): the newest N entries, still oldest first, with no need to know the current
+sequence number. With `from=`, `type=` or `concept=` it counts the newest N that match.
+`last=` stands alone: given with `after=` or `limit=` it is refused as `invalid-argument`
+naming both. `after=` and `limit=` mean what they meant before.
+
+```text
+source urn:layer:example:entries last=5
+source urn:layer:example:entries last=1 from=urn:collab:participant:example
+```
+
+These three lists can also have a **byte budget**. It is **off by default**: with no
+`[entries] max_bytes` in `layers.toml`, an answer is bounded by its count only (`limit=` or
+`last=`), exactly as before. It is off because readers built before it page forward until a
+page is shorter than `limit=` and then stop, so a page cut short by bytes would look to them
+like the end of the layer and they would silently miss the rest. Readers should learn to
+follow `layers:continueAfter` first; a later release turns a default on. A host sets one with:
+
+```toml
+# layers.toml (optional)
+[entries]
+max_bytes = "64KiB"   # or 65536; B, KiB or MiB, at most 16MiB
+```
+
+`entry_max` counts the bytes a writer sends, but the host stores an entry re-serialized and
+stamped: its prefix header, its IRI, `ik:seq`, `prov:wasAttributedTo` and `dcterms:created`.
+So `max_bytes` must be at least the largest `entry_max` of any layer on the host plus 2048
+bytes (`config::ENTRY_STORED_OVERHEAD`); a smaller one is refused when the host opens, naming
+the values. That overhead covers the prefix header, the IRI and the stamps for content whose
+literals need no escaping: at that size such an entry sent at `entry_max` fits once stored. It
+does not cover escaping. The host stores a literal's newlines, quotes and control characters
+escaped (`\n`, `\"`, `\u0001`), which can grow an entry several times over (a body of control
+characters about six times), and it writes full IRIs in place of a writer's own prefixes. So
+with a budget set, `say` refuses an entry whose stored form would pass it, as
+`invalid-argument` on `content`, naming both sizes and those causes. Every entry the host
+accepts fits in one answer. (An entry stored before the budget was set, or under an older, larger
+`entry_max`, can still be over it; see below.)
+
+The budget counts each entry's own Turtle document (for `entry-metadata`, each entry's
+triples as N-Triples), whatever face is asked for. An answer holds whole entries only. When
+the next entry would pass the budget, the answer ends before it and says where to continue,
+first, in every face:
+
+- **Turtle**: a comment line for a person, then one triple for a program:
+
+  ```text
+  # Truncated: the next entry would pass this host's entries budget of 65536 bytes. Continue with after=37.
+  <urn:layer:example:entries> <https://ikigai-rs.dev/ns/layers#continueAfter> "37"^^<http://www.w3.org/2001/XMLSchema#integer> .
+  ```
+
+- **JSON-LD**: the same triple, as a node
+  `{"@id": "urn:layer:example:entries", "continueAfter": "37"}` in the `@graph`
+  (`continueAfter` is one of the host's stamp terms).
+- **Atom**: the same sentence as an XML comment before the `<feed>` element.
+
+Read on with `after=37` (and the same filters). With `last=`, the answer keeps the oldest of
+the newest N that fit, so the cursor still continues forward. An answer without
+`layers:continueAfter` was not cut by the budget. An entry larger than the whole budget is
+never cut and never skipped: a page that starts at it is refused as `over-budget`, naming the
+entry, its size and the budget. Read that entry alone at its IRI, then continue with
+`after=` its sequence number.
+
+The newest sequence number, without any bodies, is `entry-metadata last=1` (under
+`read-metadata`); `entries last=1` answers the newest entry itself. No separate head
+resource is needed.
+
+**An older host** (any release without this change: 0.13.0 and before) declares no `last=` and ignores it: it answers from the
+start of the layer, as if `after=0`, and does not refuse it. A client that does not know the
+host's version can check that the endpoint's description (`Meta`) declares `last=` before
+relying on it. An older host has no byte budget, so its answers never carry
+`layers:continueAfter`.
+
 ## Configuration
 
 One directory, the layer host's config home:
@@ -105,7 +179,8 @@ One directory, the layer host's config home:
   participants.ttl           who each principal is
   collabs/bobby.toml         a collaboration's manifest
   enrollment.toml            certificate fingerprints (read by the generator and onboarding)
-  layers.toml                optional: the host's own options (the `match` budget, below)
+  layers.toml                optional: the host's own options (the `match` budget, below;
+                             the `entries` budget, under Reading the newest entries)
 ```
 
 A layer:
@@ -925,7 +1000,10 @@ publishers and read by everyone holding its `read` grant.
   is `invalid-argument` naming it. Entries are ordered by their host-stamped sequence,
   oldest first. `after=<seq>` is exclusive; resume after the last entry received. All
   filters apply before `limit` (default 100, at most 1000), so a new publish between pages
-  neither repeats nor skips an earlier entry. There is no `since` argument.
+  neither repeats nor skips an earlier entry. `last=N` answers the newest N that match
+  instead, and the byte budget applies to every face, Atom included
+  ([Reading the newest entries](#reading-the-newest-entries-and-the-byte-budget)). There is
+  no `since` argument.
 - **Atom.** `entries as=application/atom+xml`, with or without `concept=`, is an Atom 1.0
   document from the same SELECT through a stylesheet kept as a file (`src/feeds/atom.xsl`).
   If shapes allow several titles or bodies, Atom uses the SPARQL minimum of each, with

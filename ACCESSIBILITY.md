@@ -10,7 +10,7 @@ how to report a barrier. It is not a conformance claim. Adapted from the
 | Status | Evaluation in progress. No conformance claim. |
 | Owner | the maintainers of this repository |
 | Report a barrier | [a GitHub issue](https://github.com/ikigai-rs/ikigai-layers/issues/new?labels=accessibility) with the `accessibility` label; anything security-sensitive through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-layers/security/advisories/new) |
-| Last reviewed | 2026-11-26 |
+| Last reviewed | 2026-12-05 |
 
 ## What it emits that people read
 
@@ -33,9 +33,26 @@ presentation has not been evaluated here.
   leased listing or receipt from its cache until the lease's `until`; a settle or renew of
   any lease the answer depends on, including one that makes the lapse earlier, ends that
   cached answer, and a kernel never caches one that shows `recorded=no`); entries,
-  definitions and shapes are Turtle. The entry metadata graph (`urn:layer:{layer}:entry-metadata`)
+  definitions and shapes are Turtle. An entries answer (`entries`, `entry-metadata`,
+  `graph:{slug}`) that the host's byte budget (off unless `[entries] max_bytes` is set in
+  `layers.toml`) ended early begins with a sentence for a person,
+  ``# Truncated: the next entry would pass this host's entries budget of 65536 bytes. Continue
+  with after=37.``, as a Turtle comment (an XML comment on the Atom face), then the same cursor
+  as the `layers:continueAfter` triple, which the JSON-LD face carries as `continueAfter`
+  (ledger #4749). The entry metadata graph (`urn:layer:{layer}:entry-metadata`)
   is Turtle or expanded JSON-LD with entry IRIs, sequence numbers, authors, creation times and
   reply links. Every answer a participant reads also comes as JSON or JSON-LD (README, "JSON faces").
+- **Paging refusals** (`src/endpoints.rs`, ledger #4749): ``invalid argument `last`: last= and
+  after= are both given: last= answers the newest entries and after= with limit= pages forward
+  from a sequence number; give one or the other`` (the same naming `limit=`), ``0 is outside
+  1..=1000`` for a count out of range, and, as `over-budget`, ``entry <iri> (ik:seq 2) of layer
+  `example` is 3412 bytes, more than this host's entries budget of 1024 bytes, so no entries
+  answer can hold it whole: read it alone at <iri>, then continue with after=2``. With a budget
+  set, `say` refuses an entry whose stored form would pass it, as `invalid-argument` on
+  `content`: ``stored, stamped, this entry would be 8396 bytes, more than this host's entries
+  budget of 6144 bytes, so no entries answer of layer `example` could hold it: send a smaller
+  entry (the host stores newlines, quotes and control characters in literals escaped, which can
+  grow them several times, and writes full IRIs in place of your prefixes)``.
 - **Feed answers** (`src/feeds/`): a feed layer's entries also come as Atom 1.0 XML
   (`as=application/atom+xml`), written from the SELECT's rows by a stylesheet (a missing title
   is written `(untitled)`), and its graph and scheme as JSON-LD and JSON.
@@ -198,6 +215,7 @@ above; they describe code inspection, not a user evaluation.
 | Public join answers, refusals and counts | Pass | `tests/join.rs`: covers non-public layers, denied fingerprints, certificate and address limits (including IPv6 /64), expired identities, bad descriptors, labeled plain answers, three count fields, counts under five and unknown count faces. Does not evaluate reading or navigating the output with assistive technology. |
 | State key refusal guidance | Pass | `tests/at_rest.rs`: `a_key_another_account_can_read_or_write_is_refused_naming_the_chmod`, `a_key_in_a_directory_another_account_can_write_is_refused_naming_the_chmod`, `a_path_with_a_space_is_quoted_in_the_chmod`. Checks command text and quoting on Unix, not user comprehension. |
 | Post-quantum upgrade refusals and stderr lines | Pass | `tests/at_rest.rs`: `an_older_release_state_is_refused_then_upgraded_to_hybrid` checks the refusal names the key file, `Migration::Reseal` and `age-keygen -pq`; `an_x25519_key_the_host_cannot_rewrite_is_refused_with_the_manual_step` checks the manual step; `tests/upgrade.rs` checks the refusal for state from every tag. The reminder at every open is asserted by `every_open_names_what_the_upgrade_kept_until_it_is_gone` (one line, naming each leftover, absent once they are gone); the other stderr lines were read in the test output (`cargo test --test upgrade -- --nocapture`, Cargo 1.100.1), not asserted. Checks wording, not user comprehension. |
+| Entries truncation note and paging refusals | Pass | Added 2026-12-05 (ledger #4749) and repeated by CI: `tests/entries_window.rs` pins the Turtle note's exact sentence and its `layers:continueAfter` triple, the JSON-LD `continueAfter` node, the metadata note, the `last=` refusals naming both arguments and the `over-budget` refusal's exact sentence (entry, size, budget, what to do); `tests/feed_layers.rs::the_byte_budget_ends_a_feed_answer_in_every_face_and_says_where_to_continue` pins the Atom comment; `a_budget_below_the_largest_entry_max_and_the_overhead_is_refused_at_load_naming_both` and `with_a_budget_say_refuses_an_entry_whose_stored_form_would_pass_it` pin the load and write refusals' values. Cargo/rustc 1.100.1. Checks wording and placement, not how a client presents it. |
 | Machine-readable alternatives | Pass | `tests/json.rs`: write answers, entry and graph JSON-LD, tuple and receipt JSON, unknown faces and `every_json_face_is_declared`; join and feed-layer suites cover their own faces. These are representation checks, not an evaluation of any client's accessible presentation. |
 | Binary line labels, help streams and exit routing | Pass | `git show 92e37d7:src/bin/ikigai-layers.rs`: inspected `run`, `main`, `grants` and `onboard_setup` for labels, help on stdout, errors on stderr and exit codes. Source review only; no manual terminal usability pass. |
 | Binary color and terminal control sequences | Pass | `git show 92e37d7:src/bin/ikigai-layers.rs`: inspected output calls and string literals; no color or terminal control sequences added by the binary. Does not cover arbitrary supplied paths or a terminal's rendering. |
@@ -270,3 +288,5 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-la
 | 2026-11-26 | The public join's refusal of a request on a connection the host no longer remembers, which says to reconnect. |
 | 2026-12-03 | The post-quantum upgrade: the refusal of an X25519 state key and the migration's stderr lines. |
 | 2026-12-03 | The post-quantum upgrade: one stderr line at every open naming the classical copies and X25519 identity still kept. |
+| 2026-12-05 | Entries answers: the truncation note and cursor when a configured byte budget (off by default) ends one early, the refusal of a `max_bytes` below `entry_max` at load, and the `last=` and `over-budget` refusals. |
+| 2026-12-05 | The load refusal now names the stored overhead (`entry_max` plus 2048 bytes); `say` refuses, naming both sizes, an entry whose stored form would pass a configured budget. |

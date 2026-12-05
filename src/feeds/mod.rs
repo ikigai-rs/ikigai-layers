@@ -63,6 +63,33 @@ fn source_iri(layer: &str) -> String {
 /// assert!(q.contains("LIMIT 7"));
 /// ```
 pub fn entries_query(concepts: &[String], after: u64, limit: u64) -> String {
+    query_with(concepts, &format!("?seq > {after}"), limit)
+}
+
+/// The [`ENTRIES_QUERY`] for a concept count, answering only the entries whose `ik:seq` is one
+/// of `seqs` (ledger #4749): how the Atom face answers exactly the entries its window, its
+/// metadata filters and the byte budget kept. Only integers enter the query text.
+///
+/// ```
+/// let q = ikigai_layers::feeds::entries_query_in(&[], &[1, 3, 5]);
+/// assert!(q.contains("FILTER(?seq IN (1, 3, 5))"));
+/// assert!(q.contains("LIMIT 3"));
+/// let none = ikigai_layers::feeds::entries_query_in(&[], &[]);
+/// assert!(none.contains("FILTER(false)"));
+/// assert!(none.contains("LIMIT 1"));
+/// ```
+pub fn entries_query_in(concepts: &[String], seqs: &[u64]) -> String {
+    let filter = if seqs.is_empty() {
+        // Nothing kept: the optional match fails and the one row left describes the feed.
+        "false".to_string()
+    } else {
+        let list: Vec<String> = seqs.iter().map(u64::to_string).collect();
+        format!("?seq IN ({})", list.join(", "))
+    };
+    query_with(concepts, &filter, seqs.len().max(1) as u64)
+}
+
+fn query_with(concepts: &[String], seq_filter: &str, limit: u64) -> String {
     let variables: Vec<_> = (0..concepts.len()).map(|i| format!("?wanted{i}")).collect();
     let filter = if variables.is_empty() {
         "true".to_string()
@@ -75,7 +102,7 @@ pub fn entries_query(concepts: &[String], after: u64, limit: u64) -> String {
     ENTRIES_QUERY
         .replace("__WANTED__", &variables.join(" "))
         .replace("__FILTER__", &filter)
-        .replace("__AFTER__", &after.to_string())
+        .replace("__SEQ__", seq_filter)
         .replace("__LIMIT__", &limit.to_string())
 }
 
