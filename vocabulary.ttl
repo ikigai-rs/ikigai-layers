@@ -28,3 +28,8 @@ layers:leaseState a rdf:Property ;
 layers:leaseResult a rdf:Property ;
     rdfs:label "Lease result" ;
     rdfs:comment "What a leased take's taker named as its result when it settled it as done, such as a content-addressed resource. A tuple has at most one." .
+
+layers:continueAfter a rdf:Property ;
+    rdfs:label "Continue after" ;
+    rdfs:comment "On an entries answer that the host's byte budget ended before its count: the sequence number of the last whole entry it holds, so the reader continues with after= this number. Its subject is the resource that was read. An answer without it was not cut by the budget." ;
+    rdfs:range xsd:integer .
