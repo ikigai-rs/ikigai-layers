@@ -106,14 +106,23 @@ source urn:layer:example:entries last=5
 source urn:layer:example:entries last=1 from=urn:collab:participant:example
 ```
 
-Every answer of these three lists also has a **byte budget**, 64 KiB unless `layers.toml`
-says otherwise:
+These three lists can also have a **byte budget**. It is **off by default**: with no
+`[entries] max_bytes` in `layers.toml`, an answer is bounded by its count only (`limit=` or
+`last=`), exactly as before. It is off because readers built before it page forward until a
+page is shorter than `limit=` and then stop, so a page cut short by bytes would look to them
+like the end of the layer and they would silently miss the rest. Readers should learn to
+follow `layers:continueAfter` first; a later release turns a default on. A host sets one with:
 
 ```toml
 # layers.toml (optional)
 [entries]
 max_bytes = "64KiB"   # or 65536; B, KiB or MiB, at most 16MiB
 ```
+
+`max_bytes` must be at least the largest `entry_max` of any layer on the host, so every entry
+the host accepts fits in one answer; a smaller one is refused when the host opens, naming both
+values. (An entry stored under an older, larger `entry_max` can still be over the budget; see
+below.)
 
 The budget counts each entry's own Turtle document (for `entry-metadata`, each entry's
 triples as N-Triples), whatever face is asked for. An answer holds whole entries only. When

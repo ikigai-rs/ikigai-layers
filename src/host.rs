@@ -269,7 +269,7 @@ pub struct Host {
     /// The ONE time budget every tuplespace layer's `match=` runs within (ledger #1362).
     match_budget: EvaluationBudget,
     /// The byte budget of every entries answer (ledger #4749, [`config::load_entries_budget`]).
-    entries_budget: usize,
+    entries_budget: Option<usize>,
     /// The host's own JSON-LD processor, bound into no space (ledger #1371).
     json: Egress,
     /// Every feed layer's one shared copy, in a kernel of the host's own (ledger #3284).
@@ -321,7 +321,7 @@ impl Host {
     ) -> Result<Arc<Host>, ConfigError> {
         let config = Config::load(&config_dir)?;
         let match_budget = EvaluationBudget::new(config::load_match_budget(&config.dir)?);
-        let entries_budget = config::load_entries_budget(&config.dir)?;
+        let entries_budget = config::load_entries_budget(&config.dir, &config.layers)?;
         let onboard = config::load_onboard(&config.dir, &config.layers)?;
         if let Some(onboard) = &onboard {
             config::check_controller_says(onboard, &config.collabs)?;
@@ -777,7 +777,7 @@ impl Host {
     }
 
     /// The byte budget of every entries answer, from [`config::load_entries_budget`].
-    pub fn entries_budget(&self) -> usize {
+    pub fn entries_budget(&self) -> Option<usize> {
         self.entries_budget
     }
 

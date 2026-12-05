@@ -34,7 +34,8 @@ presentation has not been evaluated here.
   any lease the answer depends on, including one that makes the lapse earlier, ends that
   cached answer, and a kernel never caches one that shows `recorded=no`); entries,
   definitions and shapes are Turtle. An entries answer (`entries`, `entry-metadata`,
-  `graph:{slug}`) that the host's byte budget ended early begins with a sentence for a person,
+  `graph:{slug}`) that the host's byte budget (off unless `[entries] max_bytes` is set in
+  `layers.toml`) ended early begins with a sentence for a person,
   ``# Truncated: the next entry would pass this host's entries budget of 65536 bytes. Continue
   with after=37.``, as a Turtle comment (an XML comment on the Atom face), then the same cursor
   as the `layers:continueAfter` triple, which the JSON-LD face carries as `continueAfter`
@@ -282,4 +283,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-la
 | 2026-11-26 | The public join's refusal of a request on a connection the host no longer remembers, which says to reconnect. |
 | 2026-12-03 | The post-quantum upgrade: the refusal of an X25519 state key and the migration's stderr lines. |
 | 2026-12-03 | The post-quantum upgrade: one stderr line at every open naming the classical copies and X25519 identity still kept. |
-| 2026-12-05 | Entries answers: the truncation note and cursor when the byte budget ends one early, and the `last=` and `over-budget` refusals. |
+| 2026-12-05 | Entries answers: the truncation note and cursor when a configured byte budget (off by default) ends one early, the refusal of a `max_bytes` below `entry_max` at load, and the `last=` and `over-budget` refusals. |

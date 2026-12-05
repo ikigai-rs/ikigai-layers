@@ -81,8 +81,33 @@ fn refused_argument(result: Result<String, Error>) -> (String, String) {
     }
 }
 
-/// The fixture again with `layers.toml` saying `[entries] max_bytes = budget`.
+/// Every layer's `entry_max` set to `size` (a host refuses a budget below the largest), so a
+/// test can use a budget of a few entries.
+fn lower_entry_max(f: &Fixture, size: &str) {
+    let dir = f.config.path().join("layers");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("entry_max"))
+            .collect();
+        // Top-level keys come before any table, so the new one goes first.
+        std::fs::write(
+            &path,
+            format!("entry_max = \"{size}\"\n{}\n", kept.join("\n")),
+        )
+        .unwrap();
+    }
+}
+
+/// The fixture again with `layers.toml` saying `[entries] max_bytes = budget`, and every layer's
+/// `entry_max` at 256 bytes (entries already said stay as they are).
 fn with_budget(f: &mut Fixture, budget: usize) {
+    lower_entry_max(f, "256B");
     f.config
         .write("layers.toml", &format!("[entries]\nmax_bytes = {budget}\n"));
     f.reopen();
@@ -268,26 +293,29 @@ fn last_needs_the_same_read_capability() {
 }
 
 #[test]
-fn the_budget_defaults_and_is_read_from_layers_toml() {
+fn there_is_no_budget_unless_layers_toml_sets_one() {
     let f = fixture();
-    assert_eq!(f.host.entries_budget(), config::DEFAULT_ENTRIES_MAX_BYTES);
-    assert_eq!(config::DEFAULT_ENTRIES_MAX_BYTES, 65536);
+    assert_eq!(f.host.entries_budget(), None);
+    let layers = config::load_layers(f.config.path()).unwrap();
     for (table, bytes) in [
-        ("[entries]\nmax_bytes = \"1KiB\"\n", 1024),
-        ("[entries]\nmax_bytes = 4096\n", 4096),
-        ("[entries]\n", config::DEFAULT_ENTRIES_MAX_BYTES),
-        (
-            "[match]\nbudget_ms = 100\n",
-            config::DEFAULT_ENTRIES_MAX_BYTES,
-        ),
+        ("[entries]\nmax_bytes = \"1MiB\"\n", Some(1024 * 1024)),
+        ("[entries]\nmax_bytes = 65536\n", Some(65536)),
+        ("[entries]\nmax_bytes = \"16KiB\"\n", Some(16384)),
+        ("[entries]\n", None),
+        ("[match]\nbudget_ms = 100\n", None),
     ] {
         f.config.write("layers.toml", table);
         assert_eq!(
-            config::load_entries_budget(f.config.path()).unwrap(),
+            config::load_entries_budget(f.config.path(), &layers).unwrap(),
             bytes,
             "{table}"
         );
     }
+    std::fs::remove_file(f.config.path().join("layers.toml")).unwrap();
+    assert_eq!(
+        config::load_entries_budget(f.config.path(), &layers).unwrap(),
+        None
+    );
     for (table, said) in [
         ("[entries]\nmax_bytes = 0\n", "must be a positive integer"),
         (
@@ -298,13 +326,67 @@ fn the_budget_defaults_and_is_read_from_layers_toml() {
         ("[entries]\nmax_size = 10\n", "unknown field `max_size`"),
     ] {
         f.config.write("layers.toml", table);
-        let e = config::load_entries_budget(f.config.path()).unwrap_err();
-        assert!(
-            e.to_string().contains("entries.max_bytes") || e.to_string().contains(said),
-            "{e}"
-        );
+        let e = config::load_entries_budget(f.config.path(), &layers).unwrap_err();
         assert!(e.to_string().contains(said), "{table}: {e}");
     }
+}
+
+#[test]
+fn a_budget_below_the_largest_entry_max_is_refused_at_load_naming_both() {
+    let f = fixture();
+    let layers = config::load_layers(f.config.path()).unwrap();
+    let largest = layers.values().map(|d| d.entry_max).max().unwrap();
+    f.config.write(
+        "layers.toml",
+        &format!("[entries]\nmax_bytes = {}\n", largest - 1),
+    );
+    let e = config::load_entries_budget(f.config.path(), &layers)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains(&format!("is {} bytes", largest - 1)) && e.contains(&format!("{largest} bytes")),
+        "{e}"
+    );
+    // The host does not open on it.
+    let opened = ikigai_layers::Host::open(f.config.path(), f.state.path(), &key(f.config.path()));
+    assert!(
+        opened.is_err(),
+        "the host opened with a budget below entry_max"
+    );
+    // Equal to it is allowed.
+    f.config.write(
+        "layers.toml",
+        &format!("[entries]\nmax_bytes = {largest}\n"),
+    );
+    assert_eq!(
+        config::load_entries_budget(f.config.path(), &layers).unwrap(),
+        Some(largest)
+    );
+}
+
+#[test]
+fn without_a_budget_no_answer_is_cut_at_any_size() {
+    let f = fixture();
+    let n = 25;
+    for i in 1..=n {
+        say(
+            &f.kernel,
+            "talk",
+            &author(),
+            &message(&format!("{i} {}", "x".repeat(3000))),
+        )
+        .unwrap();
+    }
+    // More than the 64 KiB a default budget would have been.
+    let all = read(&f, ENTRIES, &[]).unwrap();
+    assert!(all.len() > 64 * 1024, "{}", all.len());
+    assert_eq!(seqs(&all), (1..=n as u64).collect::<Vec<_>>());
+    assert_eq!(continue_after(&all), None);
+    assert!(!all.contains("Truncated"));
+    let newest = read(&f, ENTRIES, &[("last", "25")]).unwrap();
+    assert_eq!(newest, all);
+    let meta = read(&f, METADATA, &[]).unwrap();
+    assert_eq!(continue_after(&meta), None);
 }
 
 #[test]
@@ -393,6 +475,8 @@ fn the_budget_ends_an_answer_on_an_entry_boundary_and_says_where_to_continue() {
 fn an_entry_larger_than_the_budget_is_refused_with_its_size() {
     let mut f = fixture();
     let small = say(&f.kernel, "talk", &author(), &message("small")).unwrap();
+    // Said while the layer's entry_max allowed it; `with_budget` then lowers entry_max below it,
+    // as a host whose entry_max was lowered since.
     let large = say(&f.kernel, "talk", &author(), &message(&"x".repeat(3000))).unwrap();
     let after = say(&f.kernel, "talk", &author(), &message("after")).unwrap();
     let large_size = size_of(&f, &large);

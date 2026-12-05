@@ -1154,7 +1154,7 @@ impl LayerEndpoint {
         }
         // Atom: the window and the budget decide which entries, by their stored Turtle; the
         // SELECT then answers exactly that run of them, which its concept filter keeps whole.
-        let budget = self.host().entries_budget();
+        let budget = self.host().entries_budget().unwrap_or(usize::MAX);
         let fitted = {
             let channel = self.state.channel().read().expect("channel lock");
             let page = window.select(channel.entries().iter().filter(|m| keep(m)));
@@ -1754,7 +1754,7 @@ impl LayerEndpoint {
     ) -> Result<Representation> {
         let as_ld = face(inv, &GRAPH_FACES)? == JSON_LD;
         let window = self.page(inv)?;
-        let budget = self.host().entries_budget();
+        let budget = self.host().entries_budget().unwrap_or(usize::MAX);
         let fitted = {
             let channel = self.state.channel().read().expect("channel lock");
             let page = window.select(channel.entries().iter().filter(|m| keep(m)));
@@ -1796,7 +1796,7 @@ impl LayerEndpoint {
     fn entry_metadata(&self, inv: &Invocation<'_>) -> Result<Representation> {
         let as_ld = face(inv, &GRAPH_FACES)? == JSON_LD;
         let window = self.page(inv)?;
-        let budget = self.host().entries_budget();
+        let budget = self.host().entries_budget().unwrap_or(usize::MAX);
         let seq = node(&rdf::ik_seq());
         let attributed_to = node(rdf::PROV_ATTRIBUTED);
         let created = node(rdf::DCT_CREATED);

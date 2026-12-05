@@ -882,6 +882,24 @@ fn the_byte_budget_ends_a_feed_answer_in_every_face_and_says_where_to_continue()
         .map(|iri| source(&f.kernel, iri, &[], &reader("bobby")).len())
         .collect();
     let budget = sizes[0] + sizes[1] + sizes[2] / 2;
+    // A host refuses a budget below its largest entry_max, so every layer's is lowered first.
+    let dir = f.config.path().join("layers");
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let kept: Vec<&str> = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("entry_max"))
+            .collect();
+        std::fs::write(
+            &path,
+            format!("entry_max = \"256B\"\n{}\n", kept.join("\n")),
+        )
+        .unwrap();
+    }
     f.config
         .write("layers.toml", &format!("[entries]\nmax_bytes = {budget}\n"));
     f.reopen();
