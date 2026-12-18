@@ -331,6 +331,8 @@ impl LayerDef {
 pub struct FeedDef {
     /// Who may `say` on it, by IRI: nobody else, whatever a grant holds.
     pub publishers: BTreeSet<String>,
+    /// Publisher IRI to chosen display name, only for authors who opted in on this feed.
+    pub public_authors: BTreeMap<String, String>,
     /// Whether a certificate nobody enrolled may join it without a person approving
     /// (`public = true`, ledger #3290): [`crate::onboard::join`] grants read and feed on it.
     pub public: bool,
@@ -393,6 +395,7 @@ struct LayerToml {
     join: Option<String>,
     feed: Option<bool>,
     publishers: Option<Vec<String>>,
+    public_authors: Option<BTreeMap<String, String>>,
     scheme: Option<String>,
     public: Option<bool>,
     #[serde(default, rename = "reference")]
@@ -617,6 +620,7 @@ fn load_layer(layers_dir: &Path, path: &Path) -> Result<LayerDef, ConfigError> {
     if !feed_options {
         let stray = [
             ("publishers", parsed.publishers.is_some()),
+            ("public_authors", parsed.public_authors.is_some()),
             ("scheme", parsed.scheme.is_some()),
             ("public", parsed.public.is_some()),
         ]
@@ -761,6 +765,7 @@ fn load_layer(layers_dir: &Path, path: &Path) -> Result<LayerDef, ConfigError> {
             path,
             &name,
             parsed.publishers,
+            parsed.public_authors,
             parsed.scheme,
             parsed.public,
         )?)
@@ -840,6 +845,7 @@ fn load_feed(
     path: &Path,
     layer: &str,
     publishers: Option<Vec<String>>,
+    public_authors: Option<BTreeMap<String, String>>,
     scheme: Option<String>,
     public: Option<bool>,
 ) -> Result<FeedDef, ConfigError> {
@@ -858,6 +864,20 @@ fn load_feed(
             .map_err(|e| ConfigError(format!("{at}: publishers `{name}`: {e}")))?;
         iris.insert(publisher.iri().to_string());
     }
+    let mut display_names = BTreeMap::new();
+    for (key, display) in public_authors.unwrap_or_default() {
+        let author = Participant::from_manifest_key(&key).map_err(|e| {
+            ConfigError(format!(
+                "{at}: public_authors key `{key}`: {e}. Use a name from publishers."
+            ))
+        })?;
+        if !iris.contains(author.iri()) || display.trim().is_empty() {
+            return err(format!(
+                "{at}: public_authors entry `{key}` needs a publisher and a nonempty display name. Give the publisher's chosen name after opt-in or omit this entry."
+            ));
+        }
+        display_names.insert(author.iri().to_string(), display.trim().to_string());
+    }
     let Some(file) = scheme else {
         return err(format!(
             "{at}: a feed needs `scheme = \"<file>.ttl\"`: a skos:ConceptScheme its entries' \
@@ -869,6 +889,7 @@ fn load_feed(
         .map_err(|e| ConfigError(format!("{at}: scheme `{file}`: {e}")))?;
     Ok(FeedDef {
         publishers: iris,
+        public_authors: display_names,
         public: public.unwrap_or(false),
         scheme,
     })
