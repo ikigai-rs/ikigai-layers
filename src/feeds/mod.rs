@@ -24,6 +24,7 @@ use ikigai_core::{
     Representation, Request, Result, Space, Verb,
 };
 use oxrdf::{Literal, Triple};
+use oxrdfio::{RdfFormat, RdfSerializer};
 
 use crate::endpoints;
 use crate::host::{Host, LayerState};
@@ -42,6 +43,9 @@ pub const GRAPH_CONTEXT: &str = include_str!("graph.context.jsonld");
 
 /// The media type of the Atom face.
 pub const ATOM: &str = "application/atom+xml";
+
+/// The media type of the feed graph's RSS 2.0 face.
+pub const RSS: &str = "application/rss+xml";
 
 const TURTLE: &str = "text/turtle";
 
@@ -125,6 +129,54 @@ pub fn entries_bindings(concepts: &[String]) -> String {
 pub(crate) fn atom_from_rows(rows: &str) -> Result<String> {
     ikigai_xslt::transform_xml(rows, ATOM_XSLT, false)
         .map_err(|e| Error::Endpoint(format!("the feed's Atom stylesheet failed: {e}")))
+}
+
+/// Group the CONSTRUCT by subject, with type first so the RDF/XML writer opens
+/// typed elements. Only an opted-in author's chosen name crosses into the stylesheet.
+pub(crate) fn rss_from_graph(graph: &str, names: &BTreeMap<String, String>) -> Result<String> {
+    let mut triples = rdf::parse_turtle(graph).map_err(|e| {
+        Error::Endpoint(format!(
+            "the feed graph does not parse: {e}. Check the layer's scheme and entries."
+        ))
+    })?;
+    triples.retain_mut(|t| {
+        if t.predicate.as_str() == "http://purl.org/dc/elements/1.1/creator" {
+            let Some(name) = rdf::object_iri(&t.object).and_then(|iri| names.get(iri)) else {
+                return false;
+            };
+            t.object = Literal::new_simple_literal(name.as_str()).into();
+        }
+        true
+    });
+    triples.sort_by(|a, b| {
+        rdf::subject_iri(&a.subject)
+            .cmp(&rdf::subject_iri(&b.subject))
+            .then_with(|| {
+                (a.predicate.as_str() != rdf::RDF_TYPE)
+                    .cmp(&(b.predicate.as_str() != rdf::RDF_TYPE))
+            })
+            .then_with(|| a.predicate.as_str().cmp(b.predicate.as_str()))
+            .then_with(|| a.object.to_string().cmp(&b.object.to_string()))
+    });
+    let failed = |e: std::io::Error| {
+        Error::Endpoint(format!(
+            "the feed graph cannot be written as RDF/XML: {e}. Request text/turtle instead."
+        ))
+    };
+    let mut writer = RdfSerializer::from_format(RdfFormat::RdfXml).for_writer(Vec::new());
+    for t in &triples {
+        writer.serialize_triple(t).map_err(failed)?;
+    }
+    let xml = String::from_utf8(writer.finish().map_err(failed)?).map_err(|e| {
+        Error::Endpoint(format!(
+            "the feed graph is not UTF-8: {e}. Request text/turtle instead."
+        ))
+    })?;
+    ikigai_xslt::transform_xml(&xml, include_str!("rss.xsl"), false).map_err(|e| {
+        Error::Endpoint(format!(
+            "the feed's RSS stylesheet failed: {e}. Request text/turtle instead."
+        ))
+    })
 }
 
 /// Every feed layer's one shared copy: the kernel, and how often each layer's reads were
