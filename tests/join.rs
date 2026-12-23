@@ -826,6 +826,43 @@ fn unavailable(answer: Result<serde_json::Value, Error>, expected: &str) {
     }
 }
 
+fn limited(answer: Result<serde_json::Value, Error>, expected: &str) {
+    let refused = answer.unwrap_err();
+    assert!(
+        matches!(&refused, Error::RetryAfter { detail, delay: Some(delay) }
+        if detail.contains(expected) && !delay.is_zero()),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_certificate_waits_for_its_own_slot_even_when_the_global_limit_lifts_first() {
+    let d = door_with("per_hour = 2\nper_certificate = 1\n");
+    join_at(&d, "first", None, T0).expect("joined");
+    let (pem, fp) = certificate("alice");
+    let start = T0 + 10 * MINUTE;
+    let cap = d.minted_at(&fp, None, start).unwrap();
+    // A private layer probe spends the certificate's slot.
+    issue(
+        &d.at(start),
+        Verb::Sink,
+        SAY,
+        &[("content", &request_turtle(&pem, &fp, &["internal"]))],
+        &cap,
+    )
+    .unwrap_err();
+    let post = |elapsed| post_on(&d, &cap, &pem, &fp, start + elapsed);
+    for elapsed in [0, 60 * MINUTE - 1001, 60 * MINUTE - 1] {
+        let refused = post(elapsed).unwrap_err();
+        assert_eq!(
+            refused.retry_after_millis(),
+            Some(60 * MINUTE - elapsed),
+            "{refused:?}"
+        );
+    }
+    post(60 * MINUTE).expect("both windows reopened");
+}
+
 #[test]
 fn the_per_certificate_limit_survives_a_restart() {
     let mut d = door_with("per_certificate = 2\n");
@@ -834,12 +871,12 @@ fn the_per_certificate_limit_survives_a_restart() {
         // A refusal for a private layer counts: a stranger's probing is not free.
         assert!(join_as(&d, &pem, &fp, &["internal"]).is_err());
     }
-    unavailable(
+    limited(
         join_as(&d, &pem, &fp, &["releases"]),
         "at most 2 requests an hour from one certificate",
     );
     d.restart();
-    unavailable(
+    limited(
         join_as(&d, &pem, &fp, &["releases"]),
         "at most 2 requests an hour from one certificate",
     );
@@ -856,7 +893,7 @@ fn a_restart_starts_a_fresh_key_so_the_per_address_count_begins_again() {
     }
     let (pem, fp) = certificate("carol");
     d.minted_at(&fp, addr, T0).expect("a lobby");
-    unavailable(
+    limited(
         join_as(&d, &pem, &fp, &["releases"]),
         "from one source address",
     );
@@ -873,17 +910,49 @@ fn a_restart_starts_a_fresh_key_so_the_per_address_count_begins_again() {
 }
 
 #[test]
+fn the_global_limit_reports_the_remaining_window() {
+    let d = door_with("per_hour = 1\n");
+    join_at(&d, "alice", None, T0).expect("joined");
+    for (elapsed, delay) in [
+        (0, 60 * MINUTE),
+        (17 * MINUTE + 1, 43 * MINUTE),
+        (60 * MINUTE - 1, MINUTE),
+    ] {
+        let refused = join_at(&d, "bobby", None, T0 + elapsed).unwrap_err();
+        assert_eq!(refused.retry_after_millis(), Some(delay), "{refused:?}");
+        assert!(refused.to_string().contains("1 request this hour"));
+    }
+    join_at(&d, "bobby", None, T0 + 60 * MINUTE).expect("window reopened");
+}
+
+#[test]
+fn a_lower_limit_after_restart_waits_for_enough_slots_to_clear() {
+    let mut d = door_with("per_hour = 3\n");
+    for (name, minutes) in [("alice", 0), ("bobby", 7), ("carol", 15)] {
+        join_at(&d, name, None, T0 + minutes * MINUTE).expect("joined");
+    }
+    d.config.write(
+        "layers.toml",
+        "[join]\nhost_key = \"join.pem\"\nper_hour = 2\n",
+    );
+    d.restart();
+    let refused = join_at(&d, "dana", None, T0 + 15 * MINUTE).unwrap_err();
+    assert_eq!(refused.retry_after_millis(), Some(52 * MINUTE));
+    join_at(&d, "dana", None, T0 + 67 * MINUTE).expect("two slots cleared");
+}
+
+#[test]
 fn the_global_cap_survives_a_restart() {
     let mut d = door_with("per_hour = 2\n");
     for name in ["alice", "bobby"] {
         join(&d, name, &["releases"]).expect("joined");
     }
-    unavailable(
+    limited(
         join(&d, "carol", &["releases"]),
         "has taken its 2 requests this hour",
     );
     d.restart();
-    unavailable(
+    limited(
         join(&d, "carol", &["releases"]),
         "has taken its 2 requests this hour",
     );
@@ -996,7 +1065,7 @@ fn the_per_address_limit_refuses_the_eleventh_attempt_within_the_hour() {
         join_at(&d, &format!("from-one-address-{n}"), Some(ADDRESS), T0 + n)
             .expect("within the limit");
     }
-    unavailable(
+    limited(
         join_at(&d, "the-eleventh", Some(ADDRESS), T0 + 59 * MINUTE),
         "at most 10 requests an hour from one source address",
     );
@@ -1014,7 +1083,7 @@ fn the_per_address_limit_refuses_the_eleventh_attempt_within_the_hour() {
 fn two_addresses_in_one_ipv6_64_share_the_per_address_limit() {
     let d = door_with("per_address = 1\n");
     join_at(&d, "first-in-the-64", Some("[2001:db8:1:2::1]:4433"), T0).expect("within the limit");
-    unavailable(
+    limited(
         join_at(
             &d,
             "second-in-the-64",
@@ -1045,7 +1114,7 @@ fn the_refusal_says_how_the_address_is_counted_and_names_no_address() {
 fn ipv6_prefix_moves_the_boundary_of_one_address() {
     let d = door_with("per_address = 1\nipv6_prefix = 48\n");
     join_at(&d, "first", Some("[2001:db8:1:2::1]:4433"), T0).expect("within the limit");
-    unavailable(
+    limited(
         join_at(&d, "same-48", Some("[2001:db8:1:ffff::1]:4433"), T0),
         "from one source address",
     );
@@ -1066,7 +1135,7 @@ fn a_port_is_not_part_of_the_address() {
     ] {
         let d = door_with("per_address = 1\n");
         join_at(&d, "first", Some(first), T0).expect("within the limit");
-        unavailable(
+        limited(
             join_at(&d, "second", Some(second), T0),
             "from one source address",
         );
@@ -1077,7 +1146,7 @@ fn a_port_is_not_part_of_the_address() {
 fn an_ipv4_mapped_address_counts_as_its_ipv4_address() {
     let d = door_with("per_address = 1\n");
     join_at(&d, "first", Some("[::ffff:198.51.100.7]:4433"), T0).expect("within the limit");
-    unavailable(
+    limited(
         join_at(&d, "same-ipv4", Some("198.51.100.7:4433"), T0),
         "from one source address",
     );
@@ -1090,7 +1159,7 @@ fn an_ipv4_mapped_address_counts_as_its_ipv4_address() {
 fn a_source_that_is_not_an_ip_address_is_counted_as_given() {
     let d = door_with("per_address = 1\n");
     join_at(&d, "first", Some("relay-a"), T0).expect("within the limit");
-    unavailable(
+    limited(
         join_at(&d, "second", Some("relay-a"), T0),
         "from one source address",
     );
@@ -1121,10 +1190,11 @@ fn a_rotated_key_no_longer_matches_last_hours_hash() {
     for name in ["alice", "bobby"] {
         join_at(&d, name, Some(ADDRESS), at).expect("joined");
     }
-    unavailable(
-        join_at(&d, "carol", Some(ADDRESS), at),
-        "from one source address",
-    );
+    for elapsed in [0, MINUTE - 1] {
+        let refused = join_at(&d, "carol", Some(ADDRESS), at + elapsed).unwrap_err();
+        assert_eq!(refused.retry_after_millis(), Some(MINUTE), "{refused:?}");
+        assert!(refused.to_string().contains("from one source address"));
+    }
     let before = limits_text(&d);
     let attempts = limits(&d);
     let last_hour = attempts.last().unwrap()["source"].as_str().unwrap();
@@ -1166,7 +1236,7 @@ fn a_limits_file_naming_an_address_is_rewritten_without_it_at_open() {
     let text = limits_text(&d);
     assert!(!text.contains("198.51.100.7"), "{text}");
     assert_eq!(limits(&d).len(), 1, "the attempt still counts: {text}");
-    unavailable(
+    limited(
         join_as(&d, &pem, &fp, &["releases"]),
         "from one certificate",
     );
@@ -2154,7 +2224,7 @@ fn a_flood_of_connections_does_not_lift_the_per_address_limit() {
         .map(|r| serde_json::from_str::<serde_json::Value>(&text(&r)).expect("JSON"))
     };
     post(&pem_a, &fp_a).expect("the first from this address is within the limit");
-    unavailable(post(&pem_b, &fp_b), "from one source address");
+    limited(post(&pem_b, &fp_b), "from one source address");
 }
 
 #[test]
@@ -2180,7 +2250,7 @@ fn a_post_after_the_hourly_key_retires_still_counts_its_address() {
         .map(|r| serde_json::from_str::<serde_json::Value>(&text(&r)).expect("JSON"))
     };
     post(&pem_a, &fp_a).expect("the first from this address is within the limit");
-    unavailable(post(&pem_b, &fp_b), "from one source address");
+    limited(post(&pem_b, &fp_b), "from one source address");
 }
 
 /// A join request posted at `millis` on the connection that minted `cap`, as a door would.

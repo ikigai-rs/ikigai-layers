@@ -453,7 +453,9 @@ let in on a signed decision, with no file copied by hand (ledger #2009):
   enrolled to `say` on it and nothing else: `Host::lobby_capability(host, fingerprint)` is the
   capability to mint for it, under the principal `urn:iki:host:{host}:client:{fingerprint}`.
   Every lobby is held to 16 KiB an entry, 5 says an hour from one certificate and 30 from
-  everyone together (refused as `Unavailable`, naming the bound). Its shapes admit an
+  everyone together. Either hourly limit returns `Error::RetryAfter` naming the bound.
+  On HTTP, wait the number of seconds in the 429 response's `Retry-After` header before
+  trying again. The shared limit rounds the wait up to whole minutes. The lobby admits an
   `onb:EnrollmentRequest` about `<urn:iki:onboard:request:{fingerprint}>` (or
   `<urn:layer:new>`), and the host checks it beyond them: the posted certificate's leaf DER
   must hash to `onb:fingerprint`, which must be the poster's own and the one in the subject.
@@ -623,6 +625,14 @@ default, the block one host commonly holds, so stepping through its addresses ea
 count, and everyone behind one /64 shares one. Set 1 to 128, where 128 counts each full address.
 A port is never counted, and an IPv4-mapped IPv6 address counts as its IPv4 address. A source
 that is not an IP address is counted as the door gave it.
+
+When any hourly limit is full, the lobby returns `Error::RetryAfter` with the wait until
+all three limits allow the request again. The address count can clear sooner when the key
+rotates. To protect other participants' request times, the host rounds waits for shared
+limits up to whole minutes. HTTP doors answer **429 Too Many Requests** with `Retry-After`
+in whole seconds, rounded up to at least one second. Wait at least that long before retrying.
+Clients that retry only on 503 need to handle 429 too. A rate-limited request consumes no slot.
+
 `max_joined` caps the live set. A fingerprint in `deny.txt` (in the config home, one
 sha256 per line, `#` starts a comment) is refused at join, gets no capability at a connection,
 and is refused on a connection it already holds; a list that does not read stops joins and

@@ -32,15 +32,15 @@
 //! Only when what is effective differs from [`ENTITLEMENTS_FILE`] are the config files
 //! written, so a host opening over an unchanged grants layer rewrites nothing.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use ikigai_core::{
-    ArgRef, Capability, Description, Endpoint, EndpointSpace, Error, Exact, Fallback, Invocation,
-    Iri, Kernel, ReprType, Representation, Request, Result as CoreResult, Space, Time, Verb,
+    ArgRef, Capability, Description, Endpoint, EndpointSpace, Exact, Fallback, Invocation, Iri,
+    Kernel, ReprType, Representation, Request, Result as CoreResult, Space, Time, Verb,
 };
 use oxrdf::Triple;
 use serde::Serialize;
@@ -920,7 +920,7 @@ impl Endpoint for KeyEndpoint {
 /// The lobbies' rate: every `say` on a lobby in the last hour, by the kernel clock.
 #[derive(Default)]
 pub(crate) struct LobbyRate {
-    says: Mutex<BTreeMap<String, VecDeque<(u64, String)>>>,
+    says: Mutex<BTreeMap<String, Vec<(u64, String)>>>,
 }
 
 impl LobbyRate {
@@ -930,31 +930,53 @@ impl LobbyRate {
     pub(crate) fn admit(&self, layer: &str, who: &str, now: u64) -> CoreResult<()> {
         let mut says = self.says.lock().expect("lobby rate lock");
         let window = says.entry(layer.to_string()).or_default();
-        while window
-            .front()
-            .is_some_and(|(at, _)| now.saturating_sub(*at) >= LOBBY_WINDOW_MILLIS)
-        {
-            window.pop_front();
+        window.retain(|(at, _)| now.saturating_sub(*at) < LOBBY_WINDOW_MILLIS);
+        let global = super::lobby_wait(now, window.iter().map(|(at, _)| *at), LOBBY_SAYS_TOTAL)
+            .map(super::shared_wait);
+        let certificate = super::lobby_wait(
+            now,
+            window.iter().filter(|(_, w)| w == who).map(|(at, _)| *at),
+            LOBBY_SAYS_PER_FINGERPRINT,
+        );
+        if let Some(wait) = global.max(certificate) {
+            let detail = if global.is_some() {
+                format!("lobby `{layer}` has taken its {LOBBY_SAYS_TOTAL} says this hour from everyone together")
+            } else {
+                format!("lobby `{layer}` takes at most {LOBBY_SAYS_PER_FINGERPRINT} says an hour from one \
+                         certificate, and {who} has made them")
+            };
+            return Err(super::rate_limit(wait, detail));
         }
-        if window.len() >= LOBBY_SAYS_TOTAL {
-            return Err(Error::Unavailable(format!(
-                "lobby `{layer}` has taken its {LOBBY_SAYS_TOTAL} says this hour from everyone \
-                 together; try again later"
-            )));
-        }
-        if window.iter().filter(|(_, w)| w == who).count() >= LOBBY_SAYS_PER_FINGERPRINT {
-            return Err(Error::Unavailable(format!(
-                "lobby `{layer}` takes at most {LOBBY_SAYS_PER_FINGERPRINT} says an hour from one \
-                 certificate, and {who} has made them; try again later"
-            )));
-        }
-        window.push_back((now, who.to_string()));
+        window.push((now, who.to_string()));
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod message_tests {
+    #[test]
+    fn lobby_limits_reopen_at_the_hour() {
+        use super::{LobbyRate, LOBBY_SAYS_PER_FINGERPRINT, LOBBY_SAYS_TOTAL, LOBBY_WINDOW_MILLIS};
+        for (limit, who, last_wait) in [
+            (LOBBY_SAYS_PER_FINGERPRINT, "0", 1),
+            (LOBBY_SAYS_TOTAL, "new", 60_000),
+        ] {
+            let rate = LobbyRate::default();
+            for n in 0..limit {
+                rate.admit("enroll", &(n / LOBBY_SAYS_PER_FINGERPRINT).to_string(), 0)
+                    .unwrap();
+            }
+            for (now, wait) in [
+                (0, LOBBY_WINDOW_MILLIS),
+                (LOBBY_WINDOW_MILLIS - 1, last_wait),
+            ] {
+                let err = rate.admit("enroll", who, now).unwrap_err();
+                assert_eq!(err.retry_after_millis(), Some(wait));
+            }
+            rate.admit("enroll", who, LOBBY_WINDOW_MILLIS).unwrap();
+        }
+    }
+
     #[test]
     fn restart_notice_uses_sentence_case_and_explains_why() {
         assert_eq!(super::RESTART_NOTICE, "ikigai-layers: onboard: entitlements applied; restart the door: it reads its trust list only when it starts (onboard.trust_reload = \"start\")");
