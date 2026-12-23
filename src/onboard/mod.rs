@@ -140,6 +140,7 @@ pub const LOBBY_WINDOW_MILLIS: u64 = 60 * 60 * 1000;
 
 /// Milliseconds until fewer than `limit` attempts remain. A restart can lower a
 /// limit below the saved count, and timestamps need not arrive in clock order.
+#[cfg(feature = "host")]
 fn lobby_wait(now: u64, times: impl Iterator<Item = u64> + Clone, limit: usize) -> Option<u64> {
     let excess = times.clone().count().checked_sub(limit)?;
     let at = if excess == 0 {
@@ -155,10 +156,12 @@ fn lobby_wait(now: u64, times: impl Iterator<Item = u64> + Clone, limit: usize) 
 }
 
 /// A shared window could disclose another person's request time. Round up to a minute.
+#[cfg(feature = "host")]
 fn shared_wait(millis: u64) -> u64 {
     millis.div_ceil(60_000).saturating_mul(60_000)
 }
 
+#[cfg(feature = "host")]
 fn rate_limit(millis: u64, detail: String) -> ikigai_core::Error {
     ikigai_core::Error::RetryAfter {
         delay: Some(std::time::Duration::from_millis(millis)),
