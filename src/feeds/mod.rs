@@ -14,7 +14,7 @@
 //! committed `say` before warming the default `entries` page and the `graph`: the first reader
 //! after a publish hits the cache, and read latency says nothing about other readers.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -164,6 +164,11 @@ pub(crate) fn rss_from_graph(graph: &str, names: &BTreeMap<String, String>) -> R
         .collect();
     items.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
     items.truncate(100);
+    let rank: HashMap<_, _> = items
+        .iter()
+        .enumerate()
+        .map(|(i, (_, subject))| (subject.clone(), i + 1))
+        .collect();
     let mut subjects: HashSet<_> = items.into_iter().map(|(_, subject)| subject).collect();
     subjects.extend(
         triples
@@ -194,8 +199,11 @@ pub(crate) fn rss_from_graph(graph: &str, names: &BTreeMap<String, String>) -> R
         true
     });
     triples.sort_by(|a, b| {
-        rdf::subject_iri(&a.subject)
-            .cmp(&rdf::subject_iri(&b.subject))
+        rank.get(&a.subject)
+            .copied()
+            .unwrap_or(0)
+            .cmp(&rank.get(&b.subject).copied().unwrap_or(0))
+            .then_with(|| rdf::subject_iri(&a.subject).cmp(&rdf::subject_iri(&b.subject)))
             .then_with(|| {
                 (a.predicate.as_str() != rdf::RDF_TYPE)
                     .cmp(&(b.predicate.as_str() != rdf::RDF_TYPE))

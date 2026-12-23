@@ -18,9 +18,8 @@
         <title><xsl:value-of select="$publisher"/></title>
         <link><xsl:value-of select="$feed/@rdf:about"/></link>
         <description><xsl:value-of select="$publisher"/></description>
-        <xsl:apply-templates select="/rdf:RDF/rss:item">
-          <xsl:sort select="ik:seq" data-type="number" order="descending"/>
-        </xsl:apply-templates>
+        <!-- Items arrive in descending numeric sequence order. -->
+        <xsl:apply-templates select="/rdf:RDF/rss:item"/>
       </channel>
     </rss>
   </xsl:template>
