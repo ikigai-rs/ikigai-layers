@@ -362,7 +362,8 @@ impl Endpoint for FeedSource {
 
 #[cfg(test)]
 mod tests {
-    use super::atom_from_rows;
+    use super::{atom_from_rows, rss_from_graph};
+    use std::collections::BTreeMap;
 
     // Fixed SELECT rows keep timestamps and entry identifiers stable across engine upgrades.
     const FEED: &str = r#"<binding name="layer"><uri>urn:layer:releases</uri></binding><binding name="feedLabel"><literal>Releases &amp; News</literal></binding>"#;
@@ -371,6 +372,29 @@ mod tests {
         format!(
             r#"<sparql xmlns="http://www.w3.org/2005/sparql-results#"><head/><results>{results}</results></sparql>"#
         )
+    }
+
+    #[test]
+    fn rss_limits_and_orders_by_numeric_sequence() {
+        let mut graph = String::from(
+            r#"@prefix ik: <https://ikigai-rs.dev/ns#> .
+@prefix rss: <http://purl.org/rss/1.0/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+<urn:layer:releases> a ik:Feed ; rdfs:label "Releases" .
+"#,
+        );
+        for seq in 1..=101 {
+            graph.push_str(&format!("<urn:entry:{seq}> a rss:item ; ik:seq {seq} ; dcterms:issued \"2026-10-10T00:00:00Z\" .\n"));
+        }
+        let xml = rss_from_graph(&graph, &BTreeMap::new()).unwrap();
+        assert_eq!(xml.matches("<item>").count(), 100);
+        assert!(!xml.contains(">urn:entry:1</guid>"), "{xml}");
+        let positions: Vec<_> = (2..=101)
+            .rev()
+            .map(|seq| xml.find(&format!(">urn:entry:{seq}</guid>")).unwrap())
+            .collect();
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{xml}");
     }
 
     #[test]

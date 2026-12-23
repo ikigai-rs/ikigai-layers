@@ -1273,35 +1273,6 @@ fn rss_ignores_scheme_annotations_and_shares_a_computation() {
 }
 
 #[test]
-fn rss_limits_and_orders_by_sequence() {
-    let f = feed_fixture();
-    let entries: Vec<_> = (0..101)
-        .map(|i| publish(&f, &format!("Entry {i}"), &[]))
-        .collect();
-    let xml = source(
-        &f.kernel,
-        GRAPH,
-        &[("as", "application/rss+xml")],
-        &reader("bobby"),
-    );
-    let lifted = ikigai_feed::lift(xml.as_bytes(), None).unwrap();
-    assert_eq!(
-        lifted
-            .iter()
-            .filter(|t| t.predicate.as_str() == "http://purl.org/dc/elements/1.1/identifier")
-            .count(),
-        100
-    );
-    assert!(!xml.contains(&entries[0]));
-    let positions: Vec<_> = entries[1..]
-        .iter()
-        .rev()
-        .map(|entry| xml.find(entry).unwrap())
-        .collect();
-    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{xml}");
-}
-
-#[test]
 fn rss_accepts_an_entry_without_title_or_body() {
     let config = Scratch::new("config");
     write_config(&config);
