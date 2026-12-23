@@ -155,10 +155,13 @@ fn lobby_wait(now: u64, times: impl Iterator<Item = u64> + Clone, limit: usize) 
     )
 }
 
-/// A shared window could disclose another person's request time. Round up to a minute.
+/// Round the shared reopening instant, so retries disclose no finer time than a minute.
 #[cfg(feature = "host")]
-fn shared_wait(millis: u64) -> u64 {
-    millis.div_ceil(60_000).saturating_mul(60_000)
+fn shared_wait(now: u64, millis: u64) -> u64 {
+    let reopening = now.saturating_add(millis);
+    let remainder = reopening % 60_000;
+    let rounded = reopening.saturating_add((60_000 - remainder) % 60_000);
+    rounded.saturating_sub(now).max(1)
 }
 
 #[cfg(feature = "host")]

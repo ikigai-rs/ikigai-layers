@@ -932,7 +932,7 @@ impl LobbyRate {
         let window = says.entry(layer.to_string()).or_default();
         window.retain(|(at, _)| now.saturating_sub(*at) < LOBBY_WINDOW_MILLIS);
         let global = super::lobby_wait(now, window.iter().map(|(at, _)| *at), LOBBY_SAYS_TOTAL)
-            .map(super::shared_wait);
+            .map(|wait| super::shared_wait(now, wait));
         let certificate = super::lobby_wait(
             now,
             window.iter().filter(|(_, w)| w == who).map(|(at, _)| *at),
@@ -959,7 +959,7 @@ mod message_tests {
         use super::{LobbyRate, LOBBY_SAYS_PER_FINGERPRINT, LOBBY_SAYS_TOTAL, LOBBY_WINDOW_MILLIS};
         for (limit, who, last_wait) in [
             (LOBBY_SAYS_PER_FINGERPRINT, "0", 1),
-            (LOBBY_SAYS_TOTAL, "new", 60_000),
+            (LOBBY_SAYS_TOTAL, "new", 1),
         ] {
             let rate = LobbyRate::default();
             for n in 0..limit {
@@ -975,6 +975,33 @@ mod message_tests {
             }
             rate.admit("enroll", who, LOBBY_WINDOW_MILLIS).unwrap();
         }
+    }
+
+    #[test]
+    fn shared_lobby_reports_a_stable_rounded_reopening_instant() {
+        use super::{LobbyRate, LOBBY_SAYS_PER_FINGERPRINT, LOBBY_SAYS_TOTAL, LOBBY_WINDOW_MILLIS};
+        let rate = LobbyRate::default();
+        let start = 1_234;
+        let reopening = LOBBY_WINDOW_MILLIS + 60_000;
+        for n in 0..LOBBY_SAYS_TOTAL {
+            rate.admit(
+                "enroll",
+                &(n / LOBBY_SAYS_PER_FINGERPRINT).to_string(),
+                start,
+            )
+            .unwrap();
+        }
+        for now in [
+            start,
+            start + 1,
+            start + 30_000,
+            start + 59_999,
+            start + LOBBY_WINDOW_MILLIS - 1,
+        ] {
+            let err = rate.admit("enroll", "second", now).unwrap_err();
+            assert_eq!(now + err.retry_after_millis().unwrap(), reopening);
+        }
+        rate.admit("enroll", "second", reopening).unwrap();
     }
 
     #[test]

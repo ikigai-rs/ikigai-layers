@@ -839,7 +839,7 @@ fn limited(answer: Result<serde_json::Value, Error>, expected: &str) {
 fn a_certificate_waits_for_its_own_slot_even_when_the_global_limit_lifts_first() {
     let d = door_with("per_hour = 2\nper_certificate = 1\n");
     join_at(&d, "first", None, T0).expect("joined");
-    let (pem, fp) = certificate("alice");
+    let (pem, fp) = certificate("second");
     let start = T0 + 10 * MINUTE;
     let cap = d.minted_at(&fp, None, start).unwrap();
     // A private layer probe spends the certificate's slot.
@@ -912,23 +912,51 @@ fn a_restart_starts_a_fresh_key_so_the_per_address_count_begins_again() {
 #[test]
 fn the_global_limit_reports_the_remaining_window() {
     let d = door_with("per_hour = 1\n");
-    join_at(&d, "alice", None, T0).expect("joined");
+    join_at(&d, "first", None, T0).expect("joined");
     for (elapsed, delay) in [
         (0, 60 * MINUTE),
-        (17 * MINUTE + 1, 43 * MINUTE),
-        (60 * MINUTE - 1, MINUTE),
+        (17 * MINUTE + 1, 43 * MINUTE - 1),
+        (60 * MINUTE - 1, 1),
     ] {
-        let refused = join_at(&d, "bobby", None, T0 + elapsed).unwrap_err();
+        let refused = join_at(&d, "second", None, T0 + elapsed).unwrap_err();
         assert_eq!(refused.retry_after_millis(), Some(delay), "{refused:?}");
         assert!(refused.to_string().contains("1 request this hour"));
     }
-    join_at(&d, "bobby", None, T0 + 60 * MINUTE).expect("window reopened");
+    join_at(&d, "second", None, T0 + 60 * MINUTE).expect("window reopened");
+}
+
+#[test]
+fn shared_limits_report_a_stable_rounded_reopening_instant() {
+    for (config, address) in [
+        ("per_hour = 1\n", None),
+        ("per_address = 1\n", Some(ADDRESS)),
+    ] {
+        let d = door_with(config);
+        let start = T0 + 1234;
+        let reopening = T0 + HOUR + MINUTE;
+        join_at(&d, "first", address, start).expect("joined");
+        for now in [
+            start,
+            start + 1,
+            start + 30_000,
+            start + MINUTE - 1,
+            start + HOUR - 1,
+        ] {
+            let refused = join_at(&d, "second", address, now).unwrap_err();
+            assert_eq!(
+                now + refused.retry_after_millis().unwrap(),
+                reopening,
+                "{config} at {now}"
+            );
+        }
+        join_at(&d, "second", address, reopening).expect("window reopened");
+    }
 }
 
 #[test]
 fn a_lower_limit_after_restart_waits_for_enough_slots_to_clear() {
     let mut d = door_with("per_hour = 3\n");
-    for (name, minutes) in [("alice", 0), ("bobby", 7), ("carol", 15)] {
+    for (name, minutes) in [("first", 0), ("second", 7), ("third", 15)] {
         join_at(&d, name, None, T0 + minutes * MINUTE).expect("joined");
     }
     d.config.write(
@@ -936,9 +964,9 @@ fn a_lower_limit_after_restart_waits_for_enough_slots_to_clear() {
         "[join]\nhost_key = \"join.pem\"\nper_hour = 2\n",
     );
     d.restart();
-    let refused = join_at(&d, "dana", None, T0 + 15 * MINUTE).unwrap_err();
+    let refused = join_at(&d, "fourth", None, T0 + 15 * MINUTE).unwrap_err();
     assert_eq!(refused.retry_after_millis(), Some(52 * MINUTE));
-    join_at(&d, "dana", None, T0 + 67 * MINUTE).expect("two slots cleared");
+    join_at(&d, "fourth", None, T0 + 67 * MINUTE).expect("two slots cleared");
 }
 
 #[test]
@@ -1192,7 +1220,11 @@ fn a_rotated_key_no_longer_matches_last_hours_hash() {
     }
     for elapsed in [0, MINUTE - 1] {
         let refused = join_at(&d, "carol", Some(ADDRESS), at + elapsed).unwrap_err();
-        assert_eq!(refused.retry_after_millis(), Some(MINUTE), "{refused:?}");
+        assert_eq!(
+            refused.retry_after_millis(),
+            Some(MINUTE - elapsed),
+            "{refused:?}"
+        );
         assert!(refused.to_string().contains("from one source address"));
     }
     let before = limits_text(&d);

@@ -845,7 +845,7 @@ impl Join {
         let connection = state.connections.get(fingerprint).map(|c| c.source.clone());
         let c = &self.config;
         let global = super::lobby_wait(now, state.attempts.iter().map(|a| a.at), c.per_hour)
-            .map(super::shared_wait);
+            .map(|wait| super::shared_wait(now, wait));
         let certificate = super::lobby_wait(
             now,
             state
@@ -870,7 +870,7 @@ impl Join {
                         .map(|a| a.at.min(key.since)),
                     c.per_address,
                 )
-                .map(super::shared_wait)
+                .map(|wait| super::shared_wait(now, wait))
             });
         // Keep the original refusal order, but wait until every bound would admit this request.
         if let Some(wait) = global.max(certificate).max(address) {

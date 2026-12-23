@@ -454,8 +454,12 @@ let in on a signed decision, with no file copied by hand (ledger #2009):
   capability to mint for it, under the principal `urn:iki:host:{host}:client:{fingerprint}`.
   Every lobby is held to 16 KiB an entry, 5 says an hour from one certificate and 30 from
   everyone together. Either hourly limit returns `Error::RetryAfter` naming the bound.
-  On HTTP, wait the number of seconds in the 429 response's `Retry-After` header before
-  trying again. The shared limit rounds the wait up to whole minutes. The lobby admits an
+  A QUIC client receives typed `RetryAfter` with the delay in milliseconds on wire version 9;
+  versions 7 and 8 receive an endpoint error whose text begins `retry after N ms`. Wait at
+  least that long before retrying. The shared limit rounds its reopening instant up to a whole
+  minute of the kernel clock, revealing the minute it lifts but nothing finer. The ikigai-web
+  HTTP routes answer 429 with a `Retry-After` header in whole seconds; the layers HTTPS front
+  in ikigai-cli answers 429 with seconds in the JSON body as `retry_after`. The lobby admits an
   `onb:EnrollmentRequest` about `<urn:iki:onboard:request:{fingerprint}>` (or
   `<urn:layer:new>`), and the host checks it beyond them: the posted certificate's leaf DER
   must hash to `onb:fingerprint`, which must be the poster's own and the one in the subject.
@@ -628,9 +632,13 @@ that is not an IP address is counted as the door gave it.
 
 When any hourly limit is full, the lobby returns `Error::RetryAfter` with the wait until
 all three limits allow the request again. The address count can clear sooner when the key
-rotates. To protect other participants' request times, the host rounds waits for shared
-limits up to whole minutes. HTTP doors answer **429 Too Many Requests** with `Retry-After`
-in whole seconds, rounded up to at least one second. Wait at least that long before retrying.
+rotates. A QUIC client receives typed `RetryAfter` with the delay in milliseconds on wire
+version 9; versions 7 and 8 receive an endpoint error whose text begins `retry after N ms`.
+Wait at least that long before retrying. To protect other participants' request times, the host
+rounds each shared limit's reopening instant up to a whole minute of the kernel clock: a caller
+can learn the minute it lifts, but nothing finer. The ikigai-web HTTP routes answer **429 Too
+Many Requests** with a `Retry-After` header in whole seconds, rounded up to at least one second.
+The layers HTTPS front in ikigai-cli answers 429 with seconds in the JSON body as `retry_after`.
 Clients that retry only on 503 need to handle 429 too. A rate-limited request consumes no slot.
 
 `max_joined` caps the live set. A fingerprint in `deny.txt` (in the config home, one
