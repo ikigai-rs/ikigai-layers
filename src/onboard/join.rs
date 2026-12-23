@@ -88,7 +88,7 @@ const TRUST: &str = "clients";
 /// Where the host's key is served in its signing kernel, which no door binds.
 const HOST_KEY: &str = "urn:layer:onboard:join-host-key";
 const SIGN: &str = "urn:sign:sign";
-const WINDOW_MILLIS: u64 = 60 * 60 * 1000;
+const WINDOW_MILLIS: u64 = super::LOBBY_WINDOW_MILLIS;
 const DAY_MILLIS: u64 = 24 * WINDOW_MILLIS;
 /// The most stranger connections the host remembers: one who connects and never joins cannot
 /// grow this without bound. When it is full the oldest is forgotten, and a request on a
@@ -836,7 +836,6 @@ impl Join {
     /// requests cannot be known: the connection was pushed out, came from an address with
     /// too many waiting, or is from before the last key but one.
     pub(crate) fn admit(&self, lobby: &str, fingerprint: &str, now: Time) -> CoreResult<()> {
-        let unavailable = |what: String| Error::Unavailable(format!("{what}; try again later"));
         let mut state = self.state.lock().expect("join lock");
         let now = now.as_millis();
         state
@@ -845,24 +844,58 @@ impl Join {
         state.retire_key(now);
         let connection = state.connections.get(fingerprint).map(|c| c.source.clone());
         let c = &self.config;
-        if state.attempts.len() >= c.per_hour {
-            return Err(unavailable(format!(
-                "join lobby `{lobby}` has taken its {} requests this hour from everyone together",
-                c.per_hour
-            )));
-        }
-        if state
-            .attempts
-            .iter()
-            .filter(|a| a.fingerprint == fingerprint)
-            .count()
-            >= c.per_certificate
-        {
-            return Err(unavailable(format!(
-                "join lobby `{lobby}` takes at most {} requests an hour from one certificate, \
-                 and {fingerprint} has made them",
-                c.per_certificate
-            )));
+        let global = super::lobby_wait(now, state.attempts.iter().map(|a| a.at), c.per_hour)
+            .map(|wait| super::shared_wait(now, wait));
+        let certificate = super::lobby_wait(
+            now,
+            state
+                .attempts
+                .iter()
+                .filter(|a| a.fingerprint == fingerprint)
+                .map(|a| a.at),
+            c.per_certificate,
+        );
+        // Rotating the key forgets all address counts, even newer attempts.
+        let address = connection
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(|source| {
+                let key = state.key.as_ref()?;
+                super::lobby_wait(
+                    now,
+                    state
+                        .attempts
+                        .iter()
+                        .filter(|a| a.source.as_ref() == Some(source))
+                        .map(|a| a.at.min(key.since)),
+                    c.per_address,
+                )
+                .map(|wait| super::shared_wait(now, wait))
+            });
+        // Keep the original refusal order, but wait until every bound would admit this request.
+        if let Some(wait) = global.max(certificate).max(address) {
+            let requests = |n| if n == 1 { "request" } else { "requests" };
+            let detail = if global.is_some() {
+                format!(
+                    "join lobby `{lobby}` has taken its {} {} this hour from everyone together",
+                    c.per_hour,
+                    requests(c.per_hour)
+                )
+            } else if certificate.is_some() {
+                format!(
+                    "join lobby `{lobby}` takes at most {} {} an hour from one certificate, \
+                     and {fingerprint} has reached that limit",
+                    c.per_certificate,
+                    requests(c.per_certificate)
+                )
+            } else {
+                format!(
+                    "join lobby `{lobby}` takes at most {} {} an hour from one source address, \
+                     counting an IPv6 /{} network as one address, and this one has reached that limit",
+                    c.per_address, requests(c.per_address), c.ipv6_prefix
+                )
+            };
+            return Err(super::rate_limit(wait, detail));
         }
         let Some(source) = connection else {
             return Err(Error::Unavailable(format!(
@@ -871,22 +904,6 @@ impl Join {
                  reconnect and ask again"
             )));
         };
-        if let Some(source) = &source {
-            if state
-                .attempts
-                .iter()
-                .filter(|a| a.source.as_ref() == Some(source))
-                .count()
-                >= c.per_address
-            {
-                return Err(unavailable(format!(
-                    "join lobby `{lobby}` takes at most {} requests an hour from one source \
-                     address, counting an IPv6 /{} network as one address, and this one has made \
-                     them",
-                    c.per_address, c.ipv6_prefix
-                )));
-            }
-        }
         state.attempts.push(Attempt {
             at: now,
             fingerprint: fingerprint.to_string(),

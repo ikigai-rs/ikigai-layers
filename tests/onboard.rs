@@ -571,7 +571,7 @@ fn a_lobby_takes_five_says_an_hour_from_one_certificate() {
     }
     let refused = request(&edge, &pem).unwrap_err();
     assert!(
-        matches!(&refused, Error::Unavailable(m) if m.contains("at most 5 says an hour from one certificate")),
+        matches!(&refused, Error::RetryAfter { detail: m, delay: Some(delay) } if !delay.is_zero() && m.contains("at most 5 says an hour from one certificate")),
         "{refused}"
     );
     // Another certificate is not held to this one's count.
@@ -594,7 +594,7 @@ fn a_lobby_takes_thirty_says_an_hour_from_everyone() {
     }
     let refused = request(&edge, &certificate("one more")).unwrap_err();
     assert!(
-        matches!(&refused, Error::Unavailable(m) if m.contains("30 says this hour from everyone")),
+        matches!(&refused, Error::RetryAfter { detail: m, delay: Some(delay) } if !delay.is_zero() && m.contains("30 says this hour from everyone")),
         "{refused}"
     );
 }

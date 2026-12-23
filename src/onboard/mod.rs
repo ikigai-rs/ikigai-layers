@@ -138,6 +138,40 @@ pub const LOBBY_SAYS_TOTAL: usize = 30;
 /// The window both lobby rates count over: one hour, by the kernel clock.
 pub const LOBBY_WINDOW_MILLIS: u64 = 60 * 60 * 1000;
 
+/// Milliseconds until fewer than `limit` attempts remain. A restart can lower a
+/// limit below the saved count, and timestamps need not arrive in clock order.
+#[cfg(feature = "host")]
+fn lobby_wait(now: u64, times: impl Iterator<Item = u64> + Clone, limit: usize) -> Option<u64> {
+    let excess = times.clone().count().checked_sub(limit)?;
+    let at = if excess == 0 {
+        times.min()?
+    } else {
+        *times.collect::<Vec<_>>().select_nth_unstable(excess).1
+    };
+    Some(
+        at.saturating_add(LOBBY_WINDOW_MILLIS)
+            .saturating_sub(now)
+            .max(1),
+    )
+}
+
+/// Round the shared reopening instant, so retries disclose no finer time than a minute.
+#[cfg(feature = "host")]
+fn shared_wait(now: u64, millis: u64) -> u64 {
+    let reopening = now.saturating_add(millis);
+    let remainder = reopening % 60_000;
+    let rounded = reopening.saturating_add((60_000 - remainder) % 60_000);
+    rounded.saturating_sub(now).max(1)
+}
+
+#[cfg(feature = "host")]
+fn rate_limit(millis: u64, detail: String) -> ikigai_core::Error {
+    ikigai_core::Error::RetryAfter {
+        delay: Some(std::time::Duration::from_millis(millis)),
+        detail,
+    }
+}
+
 /// The principal a door mints for a certificate it admits to a lobby only:
 /// `urn:iki:host:{host}:client:{fingerprint}`, the name a door gives any client nothing else
 /// names, so the fingerprint the host checks a request against is in the name itself.

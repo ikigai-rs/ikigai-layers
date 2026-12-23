@@ -73,6 +73,8 @@ required-features = ["host"]
 # `idempotency` toolkit (ledger #4056: `IdempotencyKey`, `Replay`, `fingerprint_without`,
 # `ActionSpec::resend_window`) is how `say` takes `idempotency-key=` (ledger #4060).
 # The core 0.5 cascade (ledger #4656): 0.5.7 = clean reuse on by default.
+# Lobby rate limits use core's RetryAfter (HTTP 429 with Retry-After, formerly 503).
+# Clients that retry only on 503 need to wait and retry on 429 too.
 # ⚠ `"0.5.7"` is `<0.6.0`.
 ikigai-core = "0.5.7"
 # Shared triple-term nesting guard. Also used by participants: adds oxrdfio and quick-xml, but

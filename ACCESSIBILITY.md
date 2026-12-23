@@ -10,7 +10,7 @@ how to report a barrier. It is not a conformance claim. Adapted from the
 | Status | Evaluation in progress. No conformance claim. |
 | Owner | the maintainers of this repository |
 | Report a barrier | [a GitHub issue](https://github.com/ikigai-rs/ikigai-layers/issues/new?labels=accessibility) with the `accessibility` label; anything security-sensitive through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-layers/security/advisories/new) |
-| Last reviewed | 2026-12-05 |
+| Last reviewed | 2026-12-22 |
 
 ## What it emits that people read
 
@@ -87,8 +87,8 @@ presentation has not been evaluated here.
   line each as `text/plain`, and the same as JSON. It refuses in sentences naming what it is
   about: a layer outside the public set (``layer `<name>` is not a public layer of this host: a
   join grants read and feed on public layers only, so nothing in this request was granted``),
-  a limit (``join lobby `<name>` takes at most 5 requests an hour from one certificate, and
-  <fingerprint> has made them; try again later``; the per-address one says ``from one source
+  a limit (``retry after 60000 ms: join lobby `<name>` takes at most 5 requests an hour from one
+  certificate, and <fingerprint> has reached that limit``; the per-address one says ``from one source
   address, counting an IPv6 /64 network as one address``, with the host's `join.ipv6_prefix`),
   the deny list, a certificate that has already
   joined, an identity that has lapsed (which says it may join again), and a request on a
@@ -290,3 +290,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-la
 | 2026-12-03 | The post-quantum upgrade: one stderr line at every open naming the classical copies and X25519 identity still kept. |
 | 2026-12-05 | Entries answers: the truncation note and cursor when a configured byte budget (off by default) ends one early, the refusal of a `max_bytes` below `entry_max` at load, and the `last=` and `over-budget` refusals. |
 | 2026-12-05 | The load refusal now names the stored overhead (`entry_max` plus 2048 bytes); `say` refuses, naming both sizes, an entry whose stored form would pass a configured budget. |
+| 2026-12-22 | Enrollment and public join rate refusals give the wait in milliseconds. HTTP doors also give whole seconds in `Retry-After`. |
