@@ -19,7 +19,7 @@
         <link><xsl:value-of select="$feed/@rdf:about"/></link>
         <description><xsl:value-of select="$publisher"/></description>
         <xsl:apply-templates select="/rdf:RDF/rss:item">
-          <xsl:sort select="dcterms:issued" order="descending"/>
+          <xsl:sort select="ik:seq" data-type="number" order="descending"/>
         </xsl:apply-templates>
       </channel>
     </rss>
@@ -27,7 +27,7 @@
   <xsl:template match="rss:item">
     <xsl:variable name="publisher" select="/rdf:RDF/ik:Feed/rdfs:label"/>
     <item>
-      <guid><xsl:value-of select="@rdf:about"/></guid>
+      <guid isPermaLink="false"><xsl:value-of select="@rdf:about"/></guid>
       <title>
         <xsl:choose>
           <xsl:when test="rss:title"><xsl:value-of select="rss:title[1]"/></xsl:when>
