@@ -14,7 +14,7 @@
 //! committed `say` before warming the default `entries` page and the `graph`: the first reader
 //! after a publish hits the cache, and read latency says nothing about other readers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -139,7 +139,52 @@ pub(crate) fn rss_from_graph(graph: &str, names: &BTreeMap<String, String>) -> R
             "the feed graph does not parse: {e}. Check the layer's scheme and entries."
         ))
     })?;
+    // Select subjects before RDF/XML serialization: scheme predicates need not have XML names.
+    let item_subjects: HashSet<_> = triples
+        .iter()
+        .filter(|t| {
+            t.predicate.as_str() == rdf::RDF_TYPE
+                && rdf::object_iri(&t.object) == Some("http://purl.org/rss/1.0/item")
+        })
+        .map(|t| t.subject.clone())
+        .collect();
+    let mut items: Vec<_> = triples
+        .iter()
+        .filter_map(|t| {
+            if t.predicate.as_str() != "https://ikigai-rs.dev/ns#seq"
+                || !item_subjects.contains(&t.subject)
+            {
+                return None;
+            }
+            let oxrdf::Term::Literal(seq) = &t.object else {
+                return None;
+            };
+            Some((seq.value().parse::<u64>().ok()?, t.subject.clone()))
+        })
+        .collect();
+    items.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+    items.truncate(100);
+    let mut subjects: HashSet<_> = items.into_iter().map(|(_, subject)| subject).collect();
+    subjects.extend(
+        triples
+            .iter()
+            .filter(|t| {
+                t.predicate.as_str() == rdf::RDF_TYPE
+                    && rdf::object_iri(&t.object) == Some("https://ikigai-rs.dev/ns#Feed")
+            })
+            .map(|t| t.subject.clone()),
+    );
     triples.retain_mut(|t| {
+        if !subjects.contains(&t.subject) {
+            return false;
+        }
+        if t.predicate.as_str() == "http://purl.org/rss/1.0/modules/content/encoded" {
+            if let oxrdf::Term::Literal(body) = &t.object {
+                t.object =
+                    Literal::new_simple_literal(ikigai_fn::html::html_text(body.value())).into();
+            }
+        }
+
         if t.predicate.as_str() == "http://purl.org/dc/elements/1.1/creator" {
             let Some(name) = rdf::object_iri(&t.object).and_then(|iri| names.get(iri)) else {
                 return false;

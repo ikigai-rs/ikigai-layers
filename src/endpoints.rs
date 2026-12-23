@@ -3377,7 +3377,7 @@ impl Endpoint for LayerEndpoint {
                 .summary(format!(
                     "Feed `{layer}`'s entries as ikigai-feed's RDF form (rss:item, rss:title, \
                      content:encoded, dcterms:issued, dc:creator, dcterms:subject, \
-                     dcterms:isPartOf this layer), unioned with its SKOS scheme. RSS names the feed as author unless the author opted in"
+                     dcterms:isPartOf this layer), unioned with its SKOS scheme. RSS holds the newest 100 entries by sequence, newest first, and names the feed as author unless the author opted in"
                 ))
                 .verb(Verb::Source)
                 .input(as_spec(&FEED_GRAPH_FACES))

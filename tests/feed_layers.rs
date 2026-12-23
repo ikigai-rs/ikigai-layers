@@ -1155,7 +1155,7 @@ scheme = "releases.scheme.ttl"
         empty.contains("<title>Releases</title>") && !empty.contains("<item>"),
         "{empty}"
     );
-    let private = publish(&f, "Release 1.0 & fixes", &[PATCH, FEATURE]);
+    let private = publish(&f, "Vec<T> & <script>x</script>", &[PATCH, FEATURE]);
     let public = publish_as(
         &f,
         "Release 2.0",
@@ -1170,6 +1170,10 @@ scheme = "releases.scheme.ttl"
     );
     assert!(
         xml.contains("<rss version='2.0'") && xml.contains("<pubDate>"),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("isPermaLink=\"false\"") || xml.contains("isPermaLink='false'"),
         "{xml}"
     );
     let lifted = ikigai_feed::lift(xml.as_bytes(), None).unwrap();
@@ -1198,6 +1202,17 @@ scheme = "releases.scheme.ttl"
                         CATEGORY,
                         Literal::new_simple_literal(object_iri(&t.object).unwrap()).into(),
                     ),
+                    // RSS content is HTML-escaped on purpose before the XML encoding.
+                    "http://purl.org/rss/1.0/modules/content/encoded" => {
+                        let Term::Literal(body) = &t.object else {
+                            panic!()
+                        };
+                        (
+                            p,
+                            Literal::new_simple_literal(ikigai_fn::html::html_text(body.value()))
+                                .into(),
+                        )
+                    }
                     ISSUED => {
                         let Term::Literal(date) = &t.object else {
                             panic!()
@@ -1228,4 +1243,124 @@ scheme = "releases.scheme.ttl"
             .collect();
         assert_eq!(expected, actual, "{xml}");
     }
+}
+
+#[test]
+fn rss_ignores_scheme_annotations_and_shares_a_computation() {
+    let scheme = format!(
+        "{SCHEME_TTL}\n<urn:example:scheme:releases> <http://example.org/2024> \"annotation\" .\n"
+    );
+    let f = feed_fixture_with_scheme(&scheme);
+    publish(&f, "One", &[]);
+    let before = f.host.feed_computations(LAYER);
+    let a = source(
+        &f.kernel,
+        GRAPH,
+        &[("as", "application/rss+xml")],
+        &reader("bobby"),
+    );
+    let after = f.host.feed_computations(LAYER);
+    let b = source(
+        &f.kernel,
+        GRAPH,
+        &[("as", "application/rss+xml")],
+        &reader("chris"),
+    );
+    assert_eq!(after, before + 1);
+    assert_eq!(f.host.feed_computations(LAYER), after);
+    assert_eq!(a, b);
+    ikigai_feed::lift(a.as_bytes(), None).unwrap();
+}
+
+#[test]
+fn rss_limits_and_orders_by_sequence() {
+    let f = feed_fixture();
+    let entries: Vec<_> = (0..101)
+        .map(|i| publish(&f, &format!("Entry {i}"), &[]))
+        .collect();
+    let xml = source(
+        &f.kernel,
+        GRAPH,
+        &[("as", "application/rss+xml")],
+        &reader("bobby"),
+    );
+    let lifted = ikigai_feed::lift(xml.as_bytes(), None).unwrap();
+    assert_eq!(
+        lifted
+            .iter()
+            .filter(|t| t.predicate.as_str() == "http://purl.org/dc/elements/1.1/identifier")
+            .count(),
+        100
+    );
+    assert!(!xml.contains(&entries[0]));
+    let positions: Vec<_> = entries[1..]
+        .iter()
+        .rev()
+        .map(|entry| xml.find(entry).unwrap())
+        .collect();
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{xml}");
+}
+
+#[test]
+fn rss_accepts_an_entry_without_title_or_body() {
+    let config = Scratch::new("config");
+    write_config(&config);
+    config.write(
+        "layers/feed.shapes.ttl",
+        &FEED_SHAPES.replace("sh:minCount 1 ; sh:maxCount 2", "sh:maxCount 2"),
+    );
+    config.write("layers/feed.context.jsonld", FEED_CONTEXT);
+    config.write("layers/releases.scheme.ttl", SCHEME_TTL);
+    config.write("layers/releases.toml", "model = \"channel\"\nlabel = \"Releases\"\nshapes = \"feed.shapes.ttl\"\ncontext = \"feed.context.jsonld\"\nshared = [\"audience\"]\nfeed = true\npublishers = [\"brian\"]\nscheme = \"releases.scheme.ttl\"\n");
+    config.write(
+        "collabs/audience.toml",
+        "[[mount]]\nlayer = \"releases\"\nbrian = [\"read\", \"say\"]\nbobby = [\"read\"]\n",
+    );
+    let state = Scratch::new("state");
+    let host = Host::open(config.path(), state.path(), &key(config.path())).unwrap();
+    let kernel = kernel_over(&host);
+    let content = format!("<urn:layer:new> a <{IK}Message> .");
+    issue(
+        &kernel,
+        Verb::Sink,
+        "urn:layer:releases:say",
+        &[("content", &content)],
+        &publisher(),
+    )
+    .unwrap();
+    let xml = source(
+        &kernel,
+        GRAPH,
+        &[("as", "application/rss+xml")],
+        &reader("bobby"),
+    );
+    assert!(xml.contains("<title>(untitled)</title>"), "{xml}");
+    let lifted = ikigai_feed::lift(xml.as_bytes(), None).unwrap();
+    assert!(lifted
+        .iter()
+        .any(|t| t.predicate.as_str() == "http://purl.org/dc/elements/1.1/identifier"));
+}
+
+#[test]
+fn rss_orders_same_timestamp_by_sequence() {
+    use std::sync::Arc;
+    let mut f = feed_fixture();
+    f.kernel = kernel_from(root_over(&f.host))
+        .with_clock(Arc::new(ikigai_core::FixedClock::at(1_791_590_400_000)));
+    let entries: Vec<_> = (0..3)
+        .map(|i| publish(&f, &format!("Same time {i}"), &[]))
+        .collect();
+    let xml = source(
+        &f.kernel,
+        GRAPH,
+        &[("as", "application/rss+xml")],
+        &reader("bobby"),
+    );
+    let positions: Vec<_> = entries
+        .iter()
+        .rev()
+        .map(|entry| xml.find(entry).unwrap())
+        .collect();
+    assert!(positions.windows(2).all(|p| p[0] < p[1]), "{xml}");
+    assert_eq!(xml.matches("10 Oct 2026 00:00:00 +0000").count(), 3);
 }

@@ -359,12 +359,16 @@ shapes     = "msg.shapes.ttl"
 context    = "msg.context.jsonld"
 feed       = true                   # read-only for everyone but its publishers
 publishers = ["brian"]              # required, at least one: manifest names or full IRIs
+public_authors = { brian = "Brian" } # optional: opted-in public names
 scheme     = "releases.scheme.ttl"  # required: one skos:ConceptScheme, with its concepts
 public     = true                   # optional, default false: advertised for joining
 shared     = ["audience"]           # the isolation rule is unchanged
 ```
 
-`feed` is a channel's option only, and `publishers`, `scheme` and `public` are refused
+The operator records a name in `public_authors` only after that author opts in; without it,
+the feed's label is the author.
+
+`feed` is a channel's option only, and `publishers`, `public_authors`, `scheme` and `public` are refused
 without it. A publisher must be a name `participants.ttl` holds, and a manifest that grants
 `say` on a feed to anyone else is refused, naming both, by the host's open and by
 `ikigai-layers grants` alike. The scheme file sits beside the definition; every concept needs
@@ -1008,6 +1012,11 @@ publishers and read by everyone holding its `read` grant.
   document from the same SELECT through a stylesheet kept as a file (`src/feeds/atom.xsl`).
   If shapes allow several titles or bodies, Atom uses the SPARQL minimum of each, with
   one row per entry before paging. A missing body becomes empty text content.
+
+- **RSS.** `graph as=application/rss+xml` answers RSS 2.0 with the newest 100 entries
+  by host-stamped sequence, newest first. It omits the SKOS scheme, sequence numbers and
+  page links (the host has no public base URL); the GUID identifies each entry. Bodies are
+  escaped as plain text for RSS readers that render HTML.
 
 A reader asks about a feed entry in its own Talk channel, not on the feed. Opening a
 feed to a clean installation, and approving a join, are a door's concern: gonk's and the
