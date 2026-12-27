@@ -77,11 +77,12 @@ required-features = ["host"]
 # Clients that retry only on 503 need to wait and retry on 429 too.
 # ⚠ `"0.5.7"` is `<0.6.0`.
 ikigai-core = "0.5.7"
-# Shared triple-term nesting guard. Also used by participants: adds oxrdfio and quick-xml, but
-# no store or RocksDB. 0.6.0 is the release on core 0.4 (the linkeddata workspace's).
+# Shared triple-term nesting guard. Also used by participants, so its default feature stays off:
+# `transrept` links ikigai-jsonld since 0.7.1, and the guard needs none of it.
+# 0.6.0 is the release on core 0.4 (the linkeddata workspace's).
 # 0.7.0 is the release on core 0.5 (the cascade, ledger #4656).
 # ⚠ `"0.7.0"` is `<0.8.0`.
-ikigai-rdf = "0.7.0"
+ikigai-rdf = { version = "0.7.0", default-features = false }
 # The space a tuplespace layer fronts: intray's `urn:space:{name}` endpoint, linked and
 # invoked privately under the host's own `urn:cap:space:*` (core gives an endpoint no way to
 # issue above its caller's capability, so the space is a value the host owns, never a name it
