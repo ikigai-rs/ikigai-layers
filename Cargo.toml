@@ -245,6 +245,8 @@ futures-timer = "3"
 rustix = { version = "1.1", default-features = false, features = ["process"], optional = true }
 
 [dev-dependencies]
+# Independent lift of the RSS face in tests/feed_layers.rs.
+ikigai-feed = "0.7.0"
 # The module recipe as one test. 0.14.0 is the CURRENT published definition of "done", the
 # release on core 0.3 (ledger #2965); its checks are 0.12.0's (`Suite` did not change in 0.13.0,
 # which added the `race` probes). 0.12.0 turned on BODIES (each Source's `invoke` and

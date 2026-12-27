@@ -103,6 +103,10 @@ fn publisher() -> Capability {
 }
 
 fn publish(f: &Fixture, title: &str, concepts: &[&str]) -> String {
+    publish_as(f, title, concepts, &publisher())
+}
+
+fn publish_as(f: &Fixture, title: &str, concepts: &[&str], author: &Capability) -> String {
     let subjects: String = concepts
         .iter()
         .map(|c| format!(" dcterms:subject <{c}> ;"))
@@ -117,7 +121,7 @@ fn publish(f: &Fixture, title: &str, concepts: &[&str]) -> String {
             Verb::Sink,
             "urn:layer:releases:say",
             &[("content", &content)],
-            &publisher(),
+            author,
         )
         .expect("a publisher says"),
     )
@@ -498,6 +502,10 @@ fn the_scheme_json_is_exactly_its_shape_in_notation_order() {
 #[test]
 fn feed_options_are_refused_where_they_mean_nothing() {
     let cases = [
+        (
+            "model = \"channel\"\nshapes = \"feed.shapes.ttl\"\ncontext = \"feed.context.jsonld\"\nfeed = true\npublishers = [\"brian\"]\npublic_authors = { chris = \"Chris\" }\nscheme = \"releases.scheme.ttl\"\n",
+            "Give the publisher's chosen name after opt-in or omit this entry",
+        ),
         (
             "model = \"tuplespace\"\nshapes = \"feed.shapes.ttl\"\ncontext = \"feed.context.jsonld\"\nfeed = true\n",
             "`feed` is a channel option",
@@ -1087,4 +1095,243 @@ fn atom_with_a_concept_answers_exactly_its_entries_and_follows_its_cursor() {
         }
         assert_eq!(read, pick(&kept), "{concept}");
     }
+}
+
+#[test]
+fn rss_defaults_to_the_publisher_without_an_opt_in_table() {
+    let f = feed_fixture();
+    publish(&f, "Release 1.0", &[PATCH]);
+    let xml = source(
+        &f.kernel,
+        GRAPH,
+        &[("as", "application/rss+xml")],
+        &reader("bobby"),
+    );
+    assert!(!xml.contains("brian"), "{xml}");
+    let lifted = ikigai_feed::lift(xml.as_bytes(), None).unwrap();
+    assert!(
+        lifted.iter().any(
+            |t| t.predicate.as_str() == "http://purl.org/dc/elements/1.1/creator"
+                && t.object == oxrdf::Literal::new_simple_literal("Releases").into()
+        ),
+        "{xml}"
+    );
+}
+
+#[test]
+fn rss_round_trips_the_feed_graph_without_private_names() {
+    use ikigai_layers::rdf::{object_iri, subject_iri};
+    use oxrdf::{Literal, Term};
+    use std::collections::HashSet;
+
+    const ID: &str = "http://purl.org/dc/elements/1.1/identifier";
+    const CREATOR: &str = "http://purl.org/dc/elements/1.1/creator";
+    const CATEGORY: &str = "http://purl.org/dc/elements/1.1/subject";
+    const SUBJECT: &str = "http://purl.org/dc/terms/subject";
+    const ISSUED: &str = "http://purl.org/dc/terms/issued";
+    let f = feed_fixture_with(
+        r#"model = "channel"
+label = "Releases"
+shapes = "feed.shapes.ttl"
+context = "feed.context.jsonld"
+shared = ["audience"]
+feed = true
+publishers = ["brian", "chris"]
+public_authors = { chris = "C. Lee" }
+scheme = "releases.scheme.ttl"
+"#,
+        "[[mount]]\nlayer = \"releases\"\nbrian = [\"read\", \"say\"]\nchris = [\"read\", \"say\"]\nbobby = [\"read\"]\n",
+    ).unwrap();
+    let rss = || {
+        source(
+            &f.kernel,
+            GRAPH,
+            &[("as", "application/rss+xml")],
+            &reader("bobby"),
+        )
+    };
+    let empty = rss();
+    assert!(
+        empty.contains("<title>Releases</title>") && !empty.contains("<item>"),
+        "{empty}"
+    );
+    let private = publish(&f, "Vec<T> & <script>x</script>", &[PATCH, FEATURE]);
+    let public = publish_as(
+        &f,
+        "Release 2.0",
+        &[],
+        &cap(&participant("chris"), &["urn:cap:layer:say:releases"]),
+    );
+    let graph = triples(&source(&f.kernel, GRAPH, &[], &reader("bobby")));
+    let xml = rss();
+    assert!(
+        !xml.contains("brian") && !xml.contains("chris") && !xml.contains("urn:collab:"),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<rss version='2.0'") && xml.contains("<pubDate>"),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("isPermaLink=\"false\"") || xml.contains("isPermaLink='false'"),
+        "{xml}"
+    );
+    let lifted = ikigai_feed::lift(xml.as_bytes(), None).unwrap();
+    // The lift scopes item IRIs to the channel. Join on the original GUID.
+    let ids: Vec<_> = lifted
+        .iter()
+        .filter(|t| t.predicate.as_str() == ID)
+        .collect();
+    assert_eq!(ids.len(), 2, "{xml}");
+    for (entry, byline) in [(private, "Releases"), (public, "C. Lee")] {
+        let item = &ids
+            .iter()
+            .find(|t| t.object == Literal::new_simple_literal(&entry).into())
+            .unwrap()
+            .subject;
+        let expected: HashSet<_> = graph
+            .iter()
+            .filter(|t| subject_iri(&t.subject) == Some(entry.as_str()))
+            .filter_map(|t| {
+                let p = t.predicate.as_str();
+                Some(match p {
+                    "https://ikigai-rs.dev/ns#seq" => return None,
+                    CREATOR => (CREATOR, Literal::new_simple_literal(byline).into()),
+                    // The lift also creates a category node. dc:subject holds the term.
+                    SUBJECT => (
+                        CATEGORY,
+                        Literal::new_simple_literal(object_iri(&t.object).unwrap()).into(),
+                    ),
+                    // RSS content is HTML-escaped on purpose before the XML encoding.
+                    "http://purl.org/rss/1.0/modules/content/encoded" => {
+                        let Term::Literal(body) = &t.object else {
+                            panic!()
+                        };
+                        (
+                            p,
+                            Literal::new_simple_literal(ikigai_fn::html::html_text(body.value()))
+                                .into(),
+                        )
+                    }
+                    ISSUED => {
+                        let Term::Literal(date) = &t.object else {
+                            panic!()
+                        };
+                        (
+                            ISSUED,
+                            Literal::new_typed_literal(
+                                date.value().replace(".000Z", "Z"),
+                                date.datatype().into_owned(),
+                            )
+                            .into(),
+                        )
+                    }
+                    _ => (p, t.object.clone()),
+                })
+            })
+            .collect();
+        let actual: HashSet<_> = lifted
+            .iter()
+            .filter(|t| &t.subject == item)
+            .filter(|t| {
+                !matches!(
+                    t.predicate.as_str(),
+                    ID | SUBJECT | "http://purl.org/dc/elements/1.1/date"
+                )
+            })
+            .map(|t| (t.predicate.as_str(), t.object.clone()))
+            .collect();
+        assert_eq!(expected, actual, "{xml}");
+    }
+}
+
+#[test]
+fn rss_ignores_scheme_annotations_and_shares_a_computation() {
+    let scheme = format!(
+        "{SCHEME_TTL}\n<urn:example:scheme:releases> <http://example.org/2024> \"annotation\" .\n"
+    );
+    let f = feed_fixture_with_scheme(&scheme);
+    publish(&f, "One", &[]);
+    let before = f.host.feed_computations(LAYER);
+    let a = source(
+        &f.kernel,
+        GRAPH,
+        &[("as", "application/rss+xml")],
+        &reader("bobby"),
+    );
+    let after = f.host.feed_computations(LAYER);
+    let b = source(
+        &f.kernel,
+        GRAPH,
+        &[("as", "application/rss+xml")],
+        &reader("chris"),
+    );
+    assert_eq!(after, before + 1);
+    assert_eq!(f.host.feed_computations(LAYER), after);
+    assert_eq!(a, b);
+    ikigai_feed::lift(a.as_bytes(), None).unwrap();
+}
+
+#[test]
+fn rss_accepts_an_entry_without_title_or_body() {
+    let config = Scratch::new("config");
+    write_config(&config);
+    config.write(
+        "layers/feed.shapes.ttl",
+        &FEED_SHAPES.replace("sh:minCount 1 ; sh:maxCount 2", "sh:maxCount 2"),
+    );
+    config.write("layers/feed.context.jsonld", FEED_CONTEXT);
+    config.write("layers/releases.scheme.ttl", SCHEME_TTL);
+    config.write("layers/releases.toml", "model = \"channel\"\nlabel = \"Releases\"\nshapes = \"feed.shapes.ttl\"\ncontext = \"feed.context.jsonld\"\nshared = [\"audience\"]\nfeed = true\npublishers = [\"brian\"]\nscheme = \"releases.scheme.ttl\"\n");
+    config.write(
+        "collabs/audience.toml",
+        "[[mount]]\nlayer = \"releases\"\nbrian = [\"read\", \"say\"]\nbobby = [\"read\"]\n",
+    );
+    let state = Scratch::new("state");
+    let host = Host::open(config.path(), state.path(), &key(config.path())).unwrap();
+    let kernel = kernel_over(&host);
+    let content = format!("<urn:layer:new> a <{IK}Message> .");
+    issue(
+        &kernel,
+        Verb::Sink,
+        "urn:layer:releases:say",
+        &[("content", &content)],
+        &publisher(),
+    )
+    .unwrap();
+    let xml = source(
+        &kernel,
+        GRAPH,
+        &[("as", "application/rss+xml")],
+        &reader("bobby"),
+    );
+    assert!(xml.contains("<title>(untitled)</title>"), "{xml}");
+    let lifted = ikigai_feed::lift(xml.as_bytes(), None).unwrap();
+    assert!(lifted
+        .iter()
+        .any(|t| t.predicate.as_str() == "http://purl.org/dc/elements/1.1/identifier"));
+}
+
+#[test]
+fn rss_orders_same_timestamp_by_sequence() {
+    use std::sync::Arc;
+    let mut f = feed_fixture();
+    f.kernel = kernel_from(root_over(&f.host))
+        .with_clock(Arc::new(ikigai_core::FixedClock::at(1_791_590_400_000)));
+    let entries: Vec<_> = (0..3)
+        .map(|i| publish(&f, &format!("Same time {i}"), &[]))
+        .collect();
+    let xml = source(
+        &f.kernel,
+        GRAPH,
+        &[("as", "application/rss+xml")],
+        &reader("bobby"),
+    );
+    let positions: Vec<_> = entries
+        .iter()
+        .rev()
+        .map(|entry| xml.find(entry).unwrap())
+        .collect();
+    assert!(positions.windows(2).all(|p| p[0] < p[1]), "{xml}");
+    assert_eq!(xml.matches("10 Oct 2026 00:00:00 +0000").count(), 3);
 }

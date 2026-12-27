@@ -565,6 +565,7 @@ fn named(iri: &str, as_json: bool) -> Representation {
 
 /// The faces of a graph answer: Turtle, as stored, or JSON-LD (see [`crate::json`]).
 const GRAPH_FACES: [&str; 2] = [TURTLE, JSON_LD];
+const FEED_GRAPH_FACES: [&str; 3] = [TURTLE, JSON_LD, feeds::RSS];
 
 /// A feed's `entries` faces: a plain channel's, and Atom.
 const FEED_ENTRY_FACES: [&str; 3] = [TURTLE, JSON_LD, ATOM];
@@ -1055,7 +1056,10 @@ impl LayerEndpoint {
                 }
             }
             Action::FeedGraph | Action::Entry => {
-                let asked = face(inv, &GRAPH_FACES)?;
+                let asked = match self.action {
+                    Action::FeedGraph => face(inv, &FEED_GRAPH_FACES)?,
+                    _ => face(inv, &GRAPH_FACES)?,
+                };
                 if asked != TURTLE {
                     arg(&mut request, "as", asked.to_string());
                 }
@@ -1247,10 +1251,10 @@ impl LayerEndpoint {
         })
     }
 
-    /// `urn:layer:{layer}:graph`: the CONSTRUCT's answer, as Turtle, or compacted with the
+    /// `urn:layer:{layer}:graph`: the CONSTRUCT's answer, as Turtle, RSS, or compacted with the
     /// graph's own context, so its terms cross whatever the layer's egress context names.
     async fn feed_graph(&self, inv: &Invocation<'_>) -> Result<Representation> {
-        let as_ld = face(inv, &GRAPH_FACES)? == JSON_LD;
+        let asked = face(inv, &FEED_GRAPH_FACES)?;
         let request = Request::new(
             Verb::Source,
             Iri::parse("urn:sparql:construct").expect("a constant IRI"),
@@ -1271,7 +1275,10 @@ impl LayerEndpoint {
                 self.layer()
             ))
         })?;
-        let repr = if as_ld {
+        let repr = if asked == feeds::RSS {
+            let rss = feeds::rss_from_graph(&text, &self.feed_def().public_authors)?;
+            Representation::new(ReprType::new(feeds::RSS), rss.into_bytes())
+        } else if asked == JSON_LD {
             let context: serde_json::Value = serde_json::from_str(feeds::GRAPH_CONTEXT)
                 .map_err(|e| Error::Endpoint(format!("the feed graph context: {e}")))?;
             let triples = rdf::parse_turtle(&text).map_err(|e| {
@@ -3370,12 +3377,13 @@ impl Endpoint for LayerEndpoint {
                 .summary(format!(
                     "Feed `{layer}`'s entries as ikigai-feed's RDF form (rss:item, rss:title, \
                      content:encoded, dcterms:issued, dc:creator, dcterms:subject, \
-                     dcterms:isPartOf this layer), unioned with its SKOS scheme"
+                     dcterms:isPartOf this layer), unioned with its SKOS scheme. RSS holds the newest 100 entries by sequence, newest first, and names the feed as author unless the author opted in"
                 ))
                 .verb(Verb::Source)
-                .input(as_spec(&GRAPH_FACES))
+                .input(as_spec(&FEED_GRAPH_FACES))
                 .output(TURTLE)
-                .output(JSON_LD),
+                .output(JSON_LD)
+                .output(feeds::RSS),
             Action::Scheme => base
                 .title(format!("Feed {layer}: scheme"))
                 .summary(format!(

@@ -14,7 +14,7 @@
 //! committed `say` before warming the default `entries` page and the `graph`: the first reader
 //! after a publish hits the cache, and read latency says nothing about other readers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
@@ -24,6 +24,7 @@ use ikigai_core::{
     Representation, Request, Result, Space, Verb,
 };
 use oxrdf::{Literal, Triple};
+use oxrdfio::{RdfFormat, RdfSerializer};
 
 use crate::endpoints;
 use crate::host::{Host, LayerState};
@@ -42,6 +43,9 @@ pub const GRAPH_CONTEXT: &str = include_str!("graph.context.jsonld");
 
 /// The media type of the Atom face.
 pub const ATOM: &str = "application/atom+xml";
+
+/// The media type of the feed graph's RSS 2.0 face.
+pub const RSS: &str = "application/rss+xml";
 
 const TURTLE: &str = "text/turtle";
 
@@ -125,6 +129,107 @@ pub fn entries_bindings(concepts: &[String]) -> String {
 pub(crate) fn atom_from_rows(rows: &str) -> Result<String> {
     ikigai_xslt::transform_xml(rows, ATOM_XSLT, false)
         .map_err(|e| Error::Endpoint(format!("the feed's Atom stylesheet failed: {e}")))
+}
+
+/// Group the CONSTRUCT by subject, with type first so the RDF/XML writer opens
+/// typed elements. Only an opted-in author's chosen name crosses into the stylesheet.
+pub(crate) fn rss_from_graph(graph: &str, names: &BTreeMap<String, String>) -> Result<String> {
+    let mut triples = rdf::parse_turtle(graph).map_err(|e| {
+        Error::Endpoint(format!(
+            "the feed graph does not parse: {e}. Check the layer's scheme and entries."
+        ))
+    })?;
+    // Select subjects before RDF/XML serialization: scheme predicates need not have XML names.
+    let item_subjects: HashSet<_> = triples
+        .iter()
+        .filter(|t| {
+            t.predicate.as_str() == rdf::RDF_TYPE
+                && rdf::object_iri(&t.object) == Some("http://purl.org/rss/1.0/item")
+        })
+        .map(|t| t.subject.clone())
+        .collect();
+    let mut items: Vec<_> = triples
+        .iter()
+        .filter_map(|t| {
+            if t.predicate.as_str() != "https://ikigai-rs.dev/ns#seq"
+                || !item_subjects.contains(&t.subject)
+            {
+                return None;
+            }
+            let oxrdf::Term::Literal(seq) = &t.object else {
+                return None;
+            };
+            Some((seq.value().parse::<u64>().ok()?, t.subject.clone()))
+        })
+        .collect();
+    items.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+    items.truncate(100);
+    let rank: HashMap<_, _> = items
+        .iter()
+        .enumerate()
+        .map(|(i, (_, subject))| (subject.clone(), i + 1))
+        .collect();
+    let mut subjects: HashSet<_> = items.into_iter().map(|(_, subject)| subject).collect();
+    subjects.extend(
+        triples
+            .iter()
+            .filter(|t| {
+                t.predicate.as_str() == rdf::RDF_TYPE
+                    && rdf::object_iri(&t.object) == Some("https://ikigai-rs.dev/ns#Feed")
+            })
+            .map(|t| t.subject.clone()),
+    );
+    triples.retain_mut(|t| {
+        if !subjects.contains(&t.subject) {
+            return false;
+        }
+        if t.predicate.as_str() == "http://purl.org/rss/1.0/modules/content/encoded" {
+            if let oxrdf::Term::Literal(body) = &t.object {
+                t.object =
+                    Literal::new_simple_literal(ikigai_fn::html::html_text(body.value())).into();
+            }
+        }
+
+        if t.predicate.as_str() == "http://purl.org/dc/elements/1.1/creator" {
+            let Some(name) = rdf::object_iri(&t.object).and_then(|iri| names.get(iri)) else {
+                return false;
+            };
+            t.object = Literal::new_simple_literal(name.as_str()).into();
+        }
+        true
+    });
+    triples.sort_by(|a, b| {
+        rank.get(&a.subject)
+            .copied()
+            .unwrap_or(0)
+            .cmp(&rank.get(&b.subject).copied().unwrap_or(0))
+            .then_with(|| rdf::subject_iri(&a.subject).cmp(&rdf::subject_iri(&b.subject)))
+            .then_with(|| {
+                (a.predicate.as_str() != rdf::RDF_TYPE)
+                    .cmp(&(b.predicate.as_str() != rdf::RDF_TYPE))
+            })
+            .then_with(|| a.predicate.as_str().cmp(b.predicate.as_str()))
+            .then_with(|| a.object.to_string().cmp(&b.object.to_string()))
+    });
+    let failed = |e: std::io::Error| {
+        Error::Endpoint(format!(
+            "the feed graph cannot be written as RDF/XML: {e}. Request text/turtle instead."
+        ))
+    };
+    let mut writer = RdfSerializer::from_format(RdfFormat::RdfXml).for_writer(Vec::new());
+    for t in &triples {
+        writer.serialize_triple(t).map_err(failed)?;
+    }
+    let xml = String::from_utf8(writer.finish().map_err(failed)?).map_err(|e| {
+        Error::Endpoint(format!(
+            "the feed graph is not UTF-8: {e}. Request text/turtle instead."
+        ))
+    })?;
+    ikigai_xslt::transform_xml(&xml, include_str!("rss.xsl"), false).map_err(|e| {
+        Error::Endpoint(format!(
+            "the feed's RSS stylesheet failed: {e}. Request text/turtle instead."
+        ))
+    })
 }
 
 /// Every feed layer's one shared copy: the kernel, and how often each layer's reads were
@@ -257,7 +362,8 @@ impl Endpoint for FeedSource {
 
 #[cfg(test)]
 mod tests {
-    use super::atom_from_rows;
+    use super::{atom_from_rows, rss_from_graph};
+    use std::collections::BTreeMap;
 
     // Fixed SELECT rows keep timestamps and entry identifiers stable across engine upgrades.
     const FEED: &str = r#"<binding name="layer"><uri>urn:layer:releases</uri></binding><binding name="feedLabel"><literal>Releases &amp; News</literal></binding>"#;
@@ -266,6 +372,29 @@ mod tests {
         format!(
             r#"<sparql xmlns="http://www.w3.org/2005/sparql-results#"><head/><results>{results}</results></sparql>"#
         )
+    }
+
+    #[test]
+    fn rss_limits_and_orders_by_numeric_sequence() {
+        let mut graph = String::from(
+            r#"@prefix ik: <https://ikigai-rs.dev/ns#> .
+@prefix rss: <http://purl.org/rss/1.0/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+<urn:layer:releases> a ik:Feed ; rdfs:label "Releases" .
+"#,
+        );
+        for seq in 1..=101 {
+            graph.push_str(&format!("<urn:entry:{seq}> a rss:item ; ik:seq {seq} ; dcterms:issued \"2026-10-10T00:00:00Z\" .\n"));
+        }
+        let xml = rss_from_graph(&graph, &BTreeMap::new()).unwrap();
+        assert_eq!(xml.matches("<item>").count(), 100);
+        assert!(!xml.contains(">urn:entry:1</guid>"), "{xml}");
+        let positions: Vec<_> = (2..=101)
+            .rev()
+            .map(|seq| xml.find(&format!(">urn:entry:{seq}</guid>")).unwrap())
+            .collect();
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{xml}");
     }
 
     #[test]

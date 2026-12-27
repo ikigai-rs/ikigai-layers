@@ -55,7 +55,7 @@ presentation has not been evaluated here.
   grow them several times, and writes full IRIs in place of your prefixes)``.
 - **Feed answers** (`src/feeds/`): a feed layer's entries also come as Atom 1.0 XML
   (`as=application/atom+xml`), written from the SELECT's rows by a stylesheet (a missing title
-  is written `(untitled)`), and its graph and scheme as JSON-LD and JSON.
+  is written `(untitled)`), its graph as RSS 2.0 (`as=application/rss+xml`), and its graph and scheme as JSON-LD and JSON. RSS uses the feed label as author unless the author opted in, and escapes plain text bodies for HTML readers.
 - **Refusals** (`src/endpoints.rs`, `src/channel.rs`, `src/tuplespace.rs`, `src/onboard/`):
   sentences that name the layer and the argument, such as ``cursor 9 is past layer `talk`'s last
   event, 4: … resynchronize from 0``, ``the cursor on layer `talk` is from feed epoch <epoch>,
@@ -212,6 +212,7 @@ above; they describe code inspection, not a user evaluation.
 | Onboarding identity refusals | Pass | `tests/onboard.rs`: the four `an_entitlement_naming_…_is_refused` tests cover a hand-enrolled participant, another certificate's participant, a manifest-granted participant and the uncertified controller. Checks refusal content, not how a door presents it. |
 | Participant identity refusals | Pass | `tests/me.rs`: `no_principal_is_a_refusal` and `an_unknown_face_is_refused` check refusal text, not client presentation. |
 | Feed publisher and concept refusals; Atom and JSON faces | Pass | `tests/feed_layers.rs`: `a_non_publisher_with_a_say_grant_is_refused_naming_the_feed`, `an_entry_subject_outside_the_scheme_is_refused_naming_it`, `an_unknown_concept_is_refused_naming_it`, and the suite's representation tests. Checks content and formats, not a rendered feed reader. |
+| RSS feed content and attribution | Pass | `cargo test --test feed_layers rss_`: checks lifted content, escaped bodies, publisher fallback, opted-in names, missing fields, ordering and the 100-entry bound; no rendered feed reader was evaluated. |
 | Public join answers, refusals and counts | Pass | `tests/join.rs`: covers non-public layers, denied fingerprints, certificate and address limits (including IPv6 /64), expired identities, bad descriptors, labeled plain answers, three count fields, counts under five and unknown count faces. Does not evaluate reading or navigating the output with assistive technology. |
 | State key refusal guidance | Pass | `tests/at_rest.rs`: `a_key_another_account_can_read_or_write_is_refused_naming_the_chmod`, `a_key_in_a_directory_another_account_can_write_is_refused_naming_the_chmod`, `a_path_with_a_space_is_quoted_in_the_chmod`. Checks command text and quoting on Unix, not user comprehension. |
 | Post-quantum upgrade refusals and stderr lines | Pass | `tests/at_rest.rs`: `an_older_release_state_is_refused_then_upgraded_to_hybrid` checks the refusal names the key file, `Migration::Reseal` and `age-keygen -pq`; `an_x25519_key_the_host_cannot_rewrite_is_refused_with_the_manual_step` checks the manual step; `tests/upgrade.rs` checks the refusal for state from every tag. The reminder at every open is asserted by `every_open_names_what_the_upgrade_kept_until_it_is_gone` (one line, naming each leftover, absent once they are gone); the other stderr lines were read in the test output (`cargo test --test upgrade -- --nocapture`, Cargo 1.100.1), not asserted. Checks wording, not user comprehension. |
@@ -291,3 +292,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-la
 | 2026-12-05 | Entries answers: the truncation note and cursor when a configured byte budget (off by default) ends one early, the refusal of a `max_bytes` below `entry_max` at load, and the `last=` and `over-budget` refusals. |
 | 2026-12-05 | The load refusal now names the stored overhead (`entry_max` plus 2048 bytes); `say` refuses, naming both sizes, an entry whose stored form would pass a configured budget. |
 | 2026-12-22 | Enrollment and public join rate refusals give the wait in milliseconds. HTTP doors also give whole seconds in `Retry-After`. |
+| 2026-12-22 | RSS feed face: escaped body text, author opt-in, and the newest 100 entries. |
