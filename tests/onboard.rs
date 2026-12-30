@@ -516,14 +516,18 @@ fn an_unenrolled_certificate_can_say_on_the_lobby_and_nothing_else() {
     let lobby = edge.host.lobby_capability("edge", &fp).unwrap().unwrap();
     assert_eq!(lobby, lobby_capability("enroll", "edge", &fp).unwrap());
 
-    // Its whole manifold of this host's resources is the lobby's say (the kernel's own open
+    // Its whole manifold of this host's resources is the lobby's say, and the lobby's
+    // `changed` that a say cuts first (ledger #5495; the kernel's own open
     // `urn:kernel:actions` and `urn:kernel:validate` are every caller's).
     assert_eq!(
         manifold(&edge.kernel, &lobby)
             .into_iter()
             .filter(|a| !a.starts_with("kernel-"))
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["layer-enroll-say__sink".to_string()])
+        BTreeSet::from([
+            "layer-enroll-changed__sink".to_string(),
+            "layer-enroll-say__sink".to_string()
+        ])
     );
     request(&edge, &pem).expect("the lobby's say");
 

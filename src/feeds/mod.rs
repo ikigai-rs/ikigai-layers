@@ -289,6 +289,13 @@ impl FeedShare {
             .map_or(0, |c| c.load(Ordering::Relaxed))
     }
 
+    /// A `say` stored on `layer`, its event not yet visible: every answer computed from the
+    /// old entries is stale from now (ledger #5495). [`published`](Self::published) warms the
+    /// copy once the write is done.
+    pub(crate) fn changed(&self, layer: &str) {
+        self.kernel.cut(endpoints::say_thread_of(layer));
+    }
+
     /// A `say` committed on `layer`: every answer computed from the old entries is stale, and
     /// the default `entries` page and the `graph` are computed now, so the first reader finds
     /// them. A failed warm costs only that first reader a computation, and the entry stands.

@@ -447,7 +447,12 @@ pub fn format_cursor(cursor: &BTreeMap<String, u64>) -> String {
 #[derive(Default)]
 pub struct Notify {
     state: Mutex<Parked>,
+    /// A test's pause, run after every bump (see [`pause_after_bump`](Self::pause_after_bump)).
+    paused: Mutex<Option<AfterBump>>,
 }
+
+/// What a test runs after every bump, on the thread that bumped.
+type AfterBump = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// The generation and the parked readers, each under the id its [`Changed`] holds.
 #[derive(Default)]
@@ -473,6 +478,20 @@ impl Notify {
         for (_, waker) in wakers {
             waker.wake();
         }
+        let paused = self.paused.lock().expect("pause lock").clone();
+        if let Some(pause) = paused {
+            pause();
+        }
+    }
+
+    /// **For tests only** (ledger #5495): run `pause` on the bumping thread after every bump,
+    /// once the readers are woken, or nothing with `None`. A write bumps before it returns, so
+    /// a test that holds it here holds the write between its announcement and the kernel's
+    /// own cut after it, and can show that a read issued there already sees what the feed
+    /// announced. No deployment calls it.
+    #[doc(hidden)]
+    pub fn pause_after_bump(&self, pause: Option<AfterBump>) {
+        *self.paused.lock().expect("pause lock") = pause;
     }
 
     /// A future that is ready once the generation differs from `seen`.

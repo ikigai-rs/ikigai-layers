@@ -97,6 +97,10 @@ presentation has not been evaluated here.
   address; reconnect and ask again``). No answer, refusal or
   diagnostic names a source address, and a door whose system cannot supply randomness gets the
   error ``the hourly key for source addresses cannot be drawn: …`` from `door_capability`.
+  `urn:layer:{layer}:changed` (ledger #5495) answers nothing when allowed. Without the
+  layer's write capability the kernel refuses, naming it; a verb it does not take answers
+  ``urn:layer:talk:changed is cut by a write on layer `talk`, under the writer's own
+  capability, and this request is a Delete``.
 - **Whether a name is in use** (`src/endpoints.rs`, `urn:layers:participant:name:{name}`):
   `true` or `false` on one line as `text/plain`, and `{"name", "inUse"}` as JSON. A verb other
   than `Exists` or the administrator's `Source` (below) is refused with a sentence that says what
