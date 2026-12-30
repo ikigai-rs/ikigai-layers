@@ -1740,7 +1740,8 @@ pub struct TupleDraft {
 /// or `[`.
 ///
 /// Refused (as a bad `content`): more than the layer's `entry_max` bytes; JSON-LD nested
-/// deeper than [`crate::channel::MAX_JSON_DEPTH`]; a parse error; a named graph; anything
+/// deeper than [`crate::channel::MAX_JSON_DEPTH`], or with a context whose terms lead to one
+/// another more than [`ikigai_rdf::MAX_JSON_LD_CONTEXT_DEPTH`] deep; a parse error; a named graph; anything
 /// but exactly one subject, an IRI under `urn:layer:{layer}:` that is
 /// not one of the host's own words ([`check_subject`]); a blank node or a quoted triple
 /// anywhere; any of the three stamps (`prov:wasAttributedTo`, `dcterms:created`, `ik:seq`);
