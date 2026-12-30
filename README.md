@@ -56,6 +56,7 @@ Layers are inspired by Daniel Suarez's novel *Daemon*
 | `urn:layer:{layer}:tuples` | Delete | `take`: remove one tuple by its subject, atomically | `urn:cap:layer:take:{layer}` |
 | `urn:layer:{layer}:receipt:{id}` | Source | one take: who, when, and the tuple as taken (never changes) | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:feed` | Source | events `after=` a sequence, `wait=` up to 60 s | `urn:cap:layer:feed:{layer}` |
+| `urn:layer:{layer}:changed` | Sink, and Delete on a tuplespace | changes nothing and answers nothing: a write cuts it before its feed event is visible, so a read issued once the feed announces a write returns it | `urn:cap:layer:say:{layer}` (Sink on a channel), `urn:cap:layer:out:{layer}` (Sink on a tuplespace), `urn:cap:layer:take:{layer}` (Delete) |
 | `urn:layers:feed` | Source | one wait over several feeds, `after=talk:12,notes:3` | `urn:cap:layer:feed:{each}` |
 | `urn:layers:participants` | Source | who each principal is, across the host (the operator's) | `urn:cap:layers:read:participants` |
 | `urn:layers:join:count` | Source | a host with a join only: three aggregate numbers about its joined readers ([Counting joined readers](#counting-joined-readers)) | `urn:cap:layers:read:join-count`, held only by the participants `join.count_readers` names |

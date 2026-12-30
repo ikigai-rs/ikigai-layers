@@ -147,6 +147,15 @@ pub fn space(host: &Arc<Host>) -> EndpointSpace {
             };
         }
     }
+    for (name, state) in host.layers() {
+        space = space.bind(
+            Exact::new(changed_thread_of(name)),
+            Changed {
+                layer: name.to_string(),
+                tuplespace: state.def.model == Model::Tuplespace,
+            },
+        );
+    }
     if let Some(config) = host.onboard_config() {
         space = space.bind(
             Exact::new(onboard::STATUS),
@@ -722,6 +731,16 @@ pub(crate) fn say_thread_of(layer: &str) -> String {
     format!("{}:say", layer_iri(layer))
 }
 
+/// `urn:layer:{layer}:changed`, the thread every read of a layer's entries or tuples also hangs
+/// from (ledger #5495). The kernel cuts a write's own thread only after the write returns, and a
+/// write announces itself (its feed event, its bump) before it returns, so a reader woken by the
+/// announcement could be served a cached answer from before the write. A write therefore cuts
+/// this thread first, through a write here ([`Changed`]) that the kernel dispatches and then cuts, and only
+/// then makes its event visible ([`LayerEndpoint::reveal`]).
+pub(crate) fn changed_thread_of(layer: &str) -> String {
+    format!("{}:changed", layer_iri(layer))
+}
+
 /// The private kernel's endpoints for one feed: its shared reads, computed under the host's
 /// own narrowed authority ([`feeds`]).
 pub(crate) fn feed_share_space(host: Weak<Host>, state: Arc<LayerState>) -> EndpointSpace {
@@ -798,6 +817,7 @@ impl LayerEndpoint {
     /// #1079), or a cached absence would outlive the entry that ends it.
     fn not_found(&self, inv: &Invocation<'_>, what: String) -> Error {
         inv.depends_on(self.say_thread());
+        inv.depends_on(self.changed_thread());
         Error::NotFound(what)
     }
 
@@ -1001,6 +1021,7 @@ impl LayerEndpoint {
         }
         let request = self.normalized(inv)?;
         inv.depends_on(self.say_thread());
+        inv.depends_on(self.changed_thread());
         let answer = self.host().feeds().read(self.layer(), request).await?;
         Ok(Representation::new(answer.repr_type, answer.bytes))
     }
@@ -1217,7 +1238,8 @@ impl LayerEndpoint {
         }
         Ok(Representation::new(ReprType::new(ATOM), atom.into_bytes())
             .cacheable()
-            .depends_on(self.say_thread()))
+            .depends_on(self.say_thread())
+            .depends_on(self.changed_thread()))
     }
 
     /// The rows of `query` (an entries SELECT for `concepts`), over the graph, in `media`.
@@ -1296,7 +1318,10 @@ impl LayerEndpoint {
         } else {
             turtle(text)
         };
-        Ok(repr.cacheable().depends_on(self.say_thread()))
+        Ok(repr
+            .cacheable()
+            .depends_on(self.say_thread())
+            .depends_on(self.changed_thread()))
     }
 
     fn feed(&self, events: &[Event], after: u64, as_json: bool) -> Representation {
@@ -1601,6 +1626,12 @@ impl LayerEndpoint {
             .expect("channel lock")
             .append_with(&stamped, replay)
             .map_err(Error::Endpoint)?;
+        // Stale before the event is visible, in this kernel and in a feed's shared copy, so
+        // whoever the event wakes reads the entry (ledger #5495).
+        self.reveal(inv, Verb::Sink).await;
+        if self.def().is_feed() {
+            self.host().feeds().changed(self.layer());
+        }
         let logged = self.log_stored(Event {
             sweep: None,
             seq,
@@ -1727,6 +1758,7 @@ impl LayerEndpoint {
             .expect("channel lock")
             .append(&stamped)
             .map_err(Error::Endpoint)?;
+        self.reveal(inv, Verb::Sink).await;
         let logged = self.log_stored(Event {
             sweep: None,
             seq,
@@ -1796,7 +1828,8 @@ impl LayerEndpoint {
             .graph_face(text, as_ld)
             .await?
             .cacheable()
-            .depends_on(self.say_thread()))
+            .depends_on(self.say_thread())
+            .depends_on(self.changed_thread()))
     }
 
     async fn entries(&self, inv: &Invocation<'_>) -> Result<Representation> {
@@ -1882,7 +1915,10 @@ impl LayerEndpoint {
             }
             turtle(text)
         };
-        Ok(answer.cacheable().depends_on(self.say_thread()))
+        Ok(answer
+            .cacheable()
+            .depends_on(self.say_thread())
+            .depends_on(self.changed_thread()))
     }
 
     async fn entry(&self, inv: &Invocation<'_>) -> Result<Representation> {
@@ -1924,7 +1960,8 @@ impl LayerEndpoint {
                 .graph_face(text, as_ld)
                 .await?
                 .cacheable()
-                .depends_on(self.say_thread())),
+                .depends_on(self.say_thread())
+                .depends_on(self.changed_thread())),
             None => Err(self.not_found(
                 inv,
                 format!(
@@ -1936,6 +1973,35 @@ impl LayerEndpoint {
     }
 
     // ---- the tuplespace model --------------------------------------------------------
+
+    /// The thread every read of the layer's entries or tuples also hangs from, which a write
+    /// cuts before its event is visible ([`reveal`](Self::reveal)).
+    fn changed_thread(&self) -> String {
+        changed_thread_of(self.layer())
+    }
+
+    /// Before a write makes its event visible (logs it, bumps the signal), and after it has
+    /// changed what the layer's reads compute from: cut [`changed_thread_of`] the layer, with
+    /// `verb` ([`Changed`]: a `Sink` for say and out, a `Delete` for take and settle), so a
+    /// read issued once the event is announced is computed again rather than served from the
+    /// cache (ledger #5495). The cut is the kernel's, made after it dispatches a write to that
+    /// name under the writer's own capability, so the host is given no authority to cut. A
+    /// cut that cannot be made (an invocation no kernel built) is the gap as it was before,
+    /// and never fails the write: the kernel still cuts the write's own thread once it returns.
+    async fn reveal(&self, inv: &Invocation<'_>, verb: Verb) {
+        if self.is_share() {
+            return;
+        }
+        let target = Iri::parse(self.changed_thread()).expect("a layer IRI");
+        if let Err(e) = inv.issue(Request::new(verb, target)).await {
+            eprintln!(
+                "ikigai-layers: layer `{}`: its reads could not be marked changed before the \
+                 write's event ({e}); a reader can be served the answer from before it until \
+                 the write returns",
+                self.layer()
+            );
+        }
+    }
 
     /// The thread every read of a tuplespace hangs from: the `tuples` door's own IRI, which
     /// the kernel cuts after every Sink (out) and Delete (take) through it.
@@ -2005,6 +2071,10 @@ impl LayerEndpoint {
             .map_err(|e| self.space_error(e))?;
         let meta = draft.meta(&cid, &dropper, &created, seq);
         let event = tuplespace::out_event(&meta);
+        // Recorded pending, and the reads marked changed, before the event is visible (ledger
+        // #5495): whoever the event wakes reads the tuple.
+        let recorded = space.record_out(meta);
+        self.reveal(inv, Verb::Sink).await;
         let logged = self
             .state
             .feed
@@ -2015,12 +2085,14 @@ impl LayerEndpoint {
             // Never acknowledged and never logged: take it back out, so the space holds only
             // what the feed records, and its number is free again.
             match space.store.take(&cid).await {
-                Ok(_) => return Err(Error::Endpoint(e)),
+                Ok(_) => {
+                    space.unrecord_out(recorded);
+                    return Err(Error::Endpoint(e));
+                }
                 Err(back) => {
                     // Still in the space, so its number is spent (ledger #1218): owed to the
                     // feed, and recorded as the pending tuple it is.
                     self.state.feed.lock().expect("feed lock").owe(event);
-                    space.record_out(meta);
                     return Err(Error::Endpoint(format!(
                         "<{}> is dropped, with ik:seq {seq}, but its feed event could not be \
                          logged ({e}) and it could not be taken back ({back}): it is logged \
@@ -2030,7 +2102,6 @@ impl LayerEndpoint {
                 }
             }
         }
-        space.record_out(meta);
         drop(_write);
         self.host().notify().bump();
         Ok(answer(&draft.subject))
@@ -2141,9 +2212,12 @@ impl LayerEndpoint {
         // committed stays staged, which is a record too: reads fall back to it, and the next
         // open commits it (its tuple has left the space).
         let committed = space.store.commit(&meta.cid, &id);
-        let logged = self.log_stored(tuplespace::taken_event(&receipt));
+        // Recorded, and the reads marked changed, before the event is visible (ledger #5495).
+        let event = tuplespace::taken_event(&receipt);
         let receipt_iri = receipt.iri.clone();
         space.record_taken(receipt);
+        self.reveal(inv, Verb::Delete).await;
+        let logged = self.log_stored(event);
         drop(_write);
         let mut failures = Vec::new();
         if let Err(e) = committed {
@@ -2581,11 +2655,11 @@ impl LayerEndpoint {
             Fresh::Until(deadline) => r.cacheable_until(deadline),
             Fresh::Forever => r.cacheable(),
         };
-        receipts
-            .iter()
-            .fold(r.depends_on(self.tuples_thread()), |r, iri| {
-                r.depends_on(*iri)
-            })
+        receipts.iter().fold(
+            r.depends_on(self.tuples_thread())
+                .depends_on(self.changed_thread()),
+            |r, iri| r.depends_on(*iri),
+        )
     }
 
     /// The tuple a lapsed, unrecorded take holds, as Turtle: what goes back to the space when
@@ -2733,6 +2807,7 @@ impl LayerEndpoint {
             .write_lease(&id, &settled)
             .map_err(|e| self.space_error(e))?;
         space.record_lease(&id, settled);
+        self.reveal(inv, Verb::Delete).await;
         // A settle logs no event, but a renew can move the layer's next lapse EARLIER (a
         // shorter lease than the one it replaces): the host's signal tells a deployment's lease
         // loop to ask `Host::next_lapse` again (ledger #4077).
@@ -2861,6 +2936,7 @@ impl LayerEndpoint {
     /// A NotFound that a later out or take can end: it hangs from the tuples thread.
     fn not_found_tuple(&self, inv: &Invocation<'_>, what: String) -> Error {
         inv.depends_on(self.tuples_thread());
+        inv.depends_on(self.changed_thread());
         Error::NotFound(what)
     }
 
@@ -4006,6 +4082,86 @@ impl ParticipantName {
         }
         let status = self.host.onboard_status().expect("bound with [onboard]");
         Ok(status.held.contains(iri))
+    }
+}
+
+/// A layer's [`changed_thread_of`]: a write here changes nothing and answers nothing, and the
+/// kernel then cuts the name, which every read of the layer's entries and tuples hangs from.
+/// A write issues one under its writer's capability before it makes its event visible
+/// ([`LayerEndpoint::reveal`]), with the verb whose capability that writer holds: a `Sink`
+/// under `say` on a channel, under `out` on a tuplespace, and a `Delete` under `take` (a take
+/// and a settle). So a reader cannot empty the layer's cached reads, and the host is given no
+/// authority it did not have.
+struct Changed {
+    layer: String,
+    tuplespace: bool,
+}
+
+impl Changed {
+    /// The capability each verb here requires, or `None` for a verb it does not answer.
+    fn cap(&self, verb: Verb) -> Option<String> {
+        let word = match (verb, self.tuplespace) {
+            (Verb::Sink, false) => "say",
+            (Verb::Sink, true) => "out",
+            (Verb::Delete, true) => "take",
+            _ => return None,
+        };
+        Some(layer_cap(word, &self.layer))
+    }
+}
+
+#[async_trait]
+impl Endpoint for Changed {
+    async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        match self.cap(inv.request.verb) {
+            Some(cap) if inv.capability.allows(&cap) => {
+                Ok(Representation::new(ReprType::new(TEXT), Vec::new()))
+            }
+            needed => {
+                // Refused, so nothing changed: the kernel must not cut for it.
+                inv.nothing_written();
+                Err(Error::Denied(
+                    format!(
+                        "{} is cut by a write on layer `{}`, under the writer's own \
+                         capability, and this request is a {:?}{}",
+                        changed_thread_of(&self.layer),
+                        self.layer,
+                        inv.request.verb,
+                        needed.map_or(String::new(), |cap| format!(" without {cap}"))
+                    )
+                    .into(),
+                ))
+            }
+        }
+    }
+
+    fn name(&self) -> &str {
+        "changed"
+    }
+
+    fn describe(&self) -> Description {
+        let layer = &self.layer;
+        let mut description = Description::new(endpoint_id(layer, "changed"))
+            .title(format!("Layer {layer}: changed"))
+            .summary(format!(
+                "The thread every read of layer `{layer}`'s entries and tuples hangs from: a \
+                 write on the layer cuts it before its feed event is visible, so a read issued \
+                 once the feed announces a write returns it. A write here changes nothing else \
+                 and answers nothing"
+            ))
+            .verb(Verb::Meta);
+        for verb in [Verb::Sink, Verb::Delete] {
+            if let Some(cap) = self.cap(verb) {
+                description = description.action(
+                    ActionSpec::new(verb)
+                        .summary(format!(
+                            "mark layer `{layer}`'s reads changed; the answer is empty"
+                        ))
+                        .requires(cap),
+                );
+            }
+        }
+        description
     }
 }
 

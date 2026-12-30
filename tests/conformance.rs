@@ -189,6 +189,23 @@ fn suite(
             "ik:layerKind is merged in ikigai-core#328 and not yet in a released ikigai-vocab",
         );
     }
+    // `changed` answers nothing: its effect is the kernel's cut after it, which
+    // tests/announced.rs pins (ledger #5495).
+    for layer in LAYERS.iter().copied().chain([TASKS]) {
+        let verbs: &[Verb] = if layer == TASKS {
+            &[Verb::Sink, Verb::Delete]
+        } else {
+            &[Verb::Sink]
+        };
+        for verb in verbs {
+            suite = suite.opt_out(
+                format!("layer-{layer}-changed"),
+                Some(*verb),
+                "it answers an empty body and changes no state; its effect is the cut the kernel \
+                 makes after it, which tests/announced.rs pins",
+            );
+        }
+    }
     for layer in LAYERS {
         let id = |action: &str| format!("layer-{layer}-{action}");
         let entry = &entry_ids
@@ -361,6 +378,7 @@ fn the_walk_reaches_every_resource_this_crate_binds() {
             "latest",
             "say",
             "shapes",
+            "changed",
         ] {
             expected.push(format!("layer-{layer}-{action}"));
         }
@@ -372,6 +390,7 @@ fn the_walk_reaches_every_resource_this_crate_binds() {
         "receipt",
         "shapes",
         "tuples",
+        "changed",
     ] {
         expected.push(format!("layer-{TASKS}-{action}"));
     }

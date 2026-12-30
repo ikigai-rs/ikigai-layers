@@ -317,6 +317,15 @@ fn lapse_order(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// What [`Tuplespace::record_out`] changed, for [`Tuplespace::unrecord_out`].
+#[must_use]
+pub struct OutRecorded {
+    subject: String,
+    seq: u64,
+    prior: Option<Place>,
+    live: Option<String>,
+}
+
 /// Where a subject is now.
 #[derive(Clone, Copy, Debug)]
 enum Place {
@@ -1282,13 +1291,44 @@ impl Tuplespace {
         result
     }
 
-    /// Record a drop that has been stored and logged.
-    pub fn record_out(&self, meta: TupleMeta) {
-        self.index
-            .write()
-            .expect("tuplespace lock")
+    /// Record a drop that has been stored, before its event is logged (ledger #5495: a read
+    /// the event wakes must find it). Answers what [`unrecord_out`](Self::unrecord_out) needs
+    /// to take it back if the event cannot be logged.
+    pub fn record_out(&self, meta: TupleMeta) -> OutRecorded {
+        let mut index = self.index.write().expect("tuplespace lock");
+        let prior = index.subjects.get(&meta.subject).copied();
+        let live = match prior {
+            Some(Place::Taken(i)) => {
+                Some(index.receipts[i].id.clone()).filter(|id| index.live.contains(id))
+            }
+            _ => None,
+        };
+        let recorded = OutRecorded {
+            subject: meta.subject.clone(),
+            seq: meta.seq,
+            prior,
+            live,
+        };
+        index
             .insert_pending(meta)
             .expect("a fresh subject, checked under the layer's write lock");
+        recorded
+    }
+
+    /// Take back a [`record_out`](Self::record_out) whose tuple was taken back out of the space
+    /// because its event could not be logged: the index is as it was before it.
+    pub fn unrecord_out(&self, recorded: OutRecorded) {
+        let mut index = self.index.write().expect("tuplespace lock");
+        if let Some(meta) = index.pending.remove(&recorded.seq) {
+            index.by_cid.remove(&meta.cid);
+        }
+        match recorded.prior {
+            Some(place) => index.subjects.insert(recorded.subject, place),
+            None => index.subjects.remove(&recorded.subject),
+        };
+        if let Some(id) = recorded.live {
+            index.live.insert(id);
+        }
     }
 
     /// Record a take that has been committed.
