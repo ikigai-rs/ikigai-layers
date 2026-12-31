@@ -351,7 +351,8 @@ impl Host {
         // is upgraded by the migration and refused without it, before anything is written.
         let upgraded;
         // A key that already begins with a hybrid identity: an earlier run did step one, or
-        // the operator did it by hand, so a complete copy of the state already there is kept.
+        // the operator did it by hand (a first upgrade, or one after going back), so it tells
+        // a stopped run from a new upgrade only with what the state says (ledger #5508).
         let resuming = key.is_post_quantum();
         let key = match migration {
             Migration::Reseal => {
@@ -423,6 +424,10 @@ impl Host {
         check
             .settle(key, migration == Migration::Reseal)
             .map_err(ConfigError)?;
+        if migration == Migration::Reseal {
+            // Every file is sealed again: the next upgrade, after going back, copies again.
+            at_rest::finish_reseal(state_dir).map_err(ConfigError)?;
+        }
         if resealed > 0 {
             let files = if resealed == 1 { "file" } else { "files" };
             eprintln!(

@@ -1044,9 +1044,10 @@ fn an_upgrade_that_stopped_part_way_is_finished_by_running_it_again() {
     );
 }
 
-/// The downgrade, as the README tells the operator to do it for an older release, which reads
-/// neither a hybrid identity nor a hybrid file: the key file's copy back in place, and the
-/// state directory's layers and key check from the NEWEST copy. Then checks what an older
+/// The downgrade for an older release, which reads neither a hybrid identity nor a hybrid
+/// file: the key file's copy back in place, and the state directory's layers and key check
+/// moved back from the NEWEST copy, whose folder is then removed (see
+/// [`go_back_keeping_the_copy`] for the README's way, which keeps it). Then checks what an older
 /// release needs: an X25519-only key file, and every file opening with `old`.
 fn downgrade(f: &Fixture, old: &age::x25519::Identity) {
     let key_path = f.config.path().join("state.key");
@@ -1272,4 +1273,314 @@ fn an_x25519_key_the_host_cannot_rewrite_is_refused_with_the_manual_step() {
 fn is_root() -> bool {
     // SAFETY: geteuid takes nothing and cannot fail.
     unsafe { libc::geteuid() == 0 }
+}
+
+/// Going back as the README says (ledger #5508): the key file's copy back in place, everything
+/// in the state directory but the copies moved out, and the newest copy's contents copied in,
+/// so the copy itself stays where it was.
+fn go_back_keeping_the_copy(f: &Fixture, moved_out: &Path) {
+    let key_path = f.config.path().join("state.key");
+    std::fs::copy(f.config.path().join("state.key.before-hybrid"), &key_path).unwrap();
+    let state = f.state.path().to_path_buf();
+    let copy = backups(&state)
+        .pop()
+        .expect("a copy of the state directory");
+    for entry in std::fs::read_dir(&state).unwrap() {
+        let from = entry.unwrap().path();
+        let name = from.file_name().unwrap().to_owned();
+        if !name
+            .to_string_lossy()
+            .starts_with(ikigai_layers::at_rest::BACKUP_PREFIX)
+        {
+            std::fs::rename(&from, moved_out.join(name)).unwrap();
+        }
+    }
+    copy_tree(&copy, &state);
+}
+
+/// What an older release does while the operator is back on it: write an entry sealed to its
+/// X25519 identity `old`. Written here by this release with a throwaway hybrid identity first,
+/// then every file and feed line sealed to that identity sealed again to `old`, and the key
+/// file left as it was.
+fn write_while_back(f: &mut Fixture, old: &age::x25519::Identity, body: &str) {
+    use base64::Engine;
+    let key_path = f.config.path().join("state.key");
+    let kept = std::fs::read(&key_path).unwrap();
+    let scratch = age::pq::Identity::generate();
+    write_identities(&key_path, &[&scratch, old]);
+    let key = StateKey::load(&key_path).unwrap();
+    let host = open_with(f, &key, Migration::None).expect("the older release's open");
+    say(
+        &kernel_over(&host),
+        "talk",
+        &participant("bobby"),
+        &message(body),
+    )
+    .unwrap();
+    drop(host);
+    let state = f.state.path();
+    let reseal = |bytes: &[u8]| {
+        age::decrypt(&scratch, bytes)
+            .ok()
+            .map(|opened| age::encrypt(&old.to_public(), &opened).unwrap())
+    };
+    for file in files(state) {
+        if is_lock(&file) || in_backup(state, &file) {
+            continue;
+        }
+        let bytes = std::fs::read(&file).unwrap();
+        if file.file_name().is_some_and(|n| n == "feed.log") {
+            let b64 = &base64::engine::general_purpose::STANDARD;
+            let text: String = String::from_utf8(bytes)
+                .unwrap()
+                .lines()
+                .map(|line| {
+                    let sealed = b64.decode(line).unwrap();
+                    reseal(&sealed).map_or_else(|| line.to_string(), |s| b64.encode(s)) + "\n"
+                })
+                .collect();
+            std::fs::write(&file, text).unwrap();
+        } else if let Some(sealed) = reseal(&bytes) {
+            assert!(
+                file.extension().is_none_or(|x| x != "tuple"),
+                "a say writes no tuple"
+            );
+            std::fs::write(&file, sealed).unwrap();
+        }
+    }
+    std::fs::write(&key_path, kept).unwrap();
+    for (file, bytes) in headers(state) {
+        age::decrypt(old, &bytes).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    }
+}
+
+/// Whether any file (or feed line) in `copy`, opened with `old`, holds `text`.
+fn copy_holds(copy: &Path, old: &age::x25519::Identity, text: &str) -> bool {
+    use base64::Engine;
+    files(copy).iter().any(|file| {
+        let bytes = std::fs::read(file).unwrap();
+        let mut sealed = vec![bytes.clone()];
+        if file.file_name().is_some_and(|n| n == "feed.log") {
+            sealed = String::from_utf8(bytes)
+                .unwrap()
+                .lines()
+                .map(|l| base64::engine::general_purpose::STANDARD.decode(l).unwrap())
+                .collect();
+        }
+        sealed
+            .iter()
+            .any(|s| age::decrypt(old, s).is_ok_and(|o| String::from_utf8_lossy(&o).contains(text)))
+    })
+}
+
+#[test]
+fn a_second_upgrade_with_the_hybrid_key_put_first_by_hand_copies_what_was_written_while_back() {
+    let mut f = matching_fixture();
+    activity(&f);
+    let parked = park(&mut f);
+    let old = older_shape(&f);
+    let key_path = f.config.path().join("state.key");
+    let state = f.state.path().to_path_buf();
+
+    // 1. The upgrade: one copy.
+    let classical = StateKey::load(&key_path).unwrap();
+    drop(open_with(&f, &classical, Migration::Reseal).expect("the upgrade"));
+    let first = backups(&state);
+    assert_eq!(first.len(), 1);
+
+    // 2. Back to the older release and its key, which writes a new entry.
+    let moved_out = Scratch::new("moved-out");
+    go_back_keeping_the_copy(&f, moved_out.path());
+    write_while_back(&mut f, &old, "written-while-back");
+    assert!(!copy_holds(&first[0], &old, "written-while-back"));
+
+    // 3. The upgrade again, with a hybrid identity put first by hand.
+    let hybrid = age::pq::Identity::generate();
+    write_identities(&key_path, &[&hybrid, &old]);
+    let key = StateKey::load(&key_path).unwrap();
+    let host = open_with(&f, &key, Migration::Reseal).expect("the second upgrade");
+    install(&mut f, host);
+    drop(parked);
+    assert_hybrid(&state, &hybrid);
+    assert!(!state.join(ikigai_layers::at_rest::RESEAL_MARK).exists());
+    let entries = source(
+        &f.kernel,
+        "urn:layer:talk:entries",
+        &[],
+        &Capability::root(),
+    );
+    assert!(entries.contains("written-while-back"), "{entries}");
+
+    // The first copy is kept, and the newest one holds what was written while back.
+    let copies = backups(&state);
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    assert_eq!(copies[0], first[0]);
+    assert!(
+        copy_holds(&copies[1], &old, "written-while-back"),
+        "the newest copy lacks the entry written while back"
+    );
+}
+
+/// A run that stopped after its copy (ledger #5508): step one done (the key file copied and
+/// upgraded), a copy of the state directory at `<state>/.before-hybrid-1/`, holding
+/// everything when `full` and nothing when not (its contents moved back), the reseal's mark
+/// naming it when `mark`, and the talk layer's entries sealed again to the hybrid identity
+/// when `resealed`. Answers the old identity, the hybrid one and the copy.
+fn stopped_after_its_copy(
+    f: &Fixture,
+    full: bool,
+    mark: Option<&str>,
+    resealed: bool,
+) -> (age::x25519::Identity, age::pq::Identity, PathBuf) {
+    let old = older_shape(f);
+    let key_path = f.config.path().join("state.key");
+    let key_copy = f.config.path().join("state.key.before-hybrid");
+    std::fs::copy(&key_path, &key_copy).unwrap();
+    #[cfg(unix)]
+    set_mode(&key_copy, 0o600);
+    let hybrid = age::pq::Identity::generate();
+    write_identities(&key_path, &[&hybrid, &old]);
+    let state = f.state.path().to_path_buf();
+    let copy = state.join(format!("{}1", ikigai_layers::at_rest::BACKUP_PREFIX));
+    if full {
+        copy_tree(&state, &copy);
+    } else {
+        std::fs::create_dir_all(&copy).unwrap();
+    }
+    if let Some(name) = mark {
+        std::fs::write(state.join(ikigai_layers::at_rest::RESEAL_MARK), name).unwrap();
+    }
+    if resealed {
+        for entry in files(&state.join("talk/graphs")) {
+            let opened = age::decrypt(&old, &std::fs::read(&entry).unwrap()).unwrap();
+            std::fs::write(&entry, age::encrypt(&hybrid.to_public(), &opened).unwrap()).unwrap();
+        }
+    }
+    (old, hybrid, copy)
+}
+
+/// Run the stopped upgrade again; check it finished and removed its mark, and answer the
+/// copies of the state directory it left.
+fn resume(f: &mut Fixture, hybrid: &age::pq::Identity) -> Vec<PathBuf> {
+    let before = view_parked(f);
+    let key = StateKey::load(f.config.path().join("state.key")).unwrap();
+    let host = open_with(f, &key, Migration::Reseal).expect("the resumed upgrade");
+    install(f, host);
+    assert_eq!(view(f), before);
+    let state = f.state.path();
+    assert_hybrid(state, hybrid);
+    assert!(
+        !state.join(ikigai_layers::at_rest::RESEAL_MARK).exists(),
+        "a finished reseal removes its mark"
+    );
+    backups(state)
+}
+
+/// What a reader saw of the fixture before it was parked, kept by the caller.
+fn view_parked(f: &Fixture) -> Vec<String> {
+    f.config
+        .path()
+        .join("view")
+        .exists()
+        .then(|| {
+            std::fs::read_to_string(f.config.path().join("view"))
+                .unwrap()
+                .split('\u{1e}')
+                .map(str::to_string)
+                .collect()
+        })
+        .expect("the view before parking")
+}
+
+fn park_keeping_view(f: &mut Fixture) -> Scratch {
+    std::fs::write(f.config.path().join("view"), view(f).join("\u{1e}")).unwrap();
+    park(f)
+}
+
+#[test]
+fn a_stopped_run_that_marked_its_copy_keeps_it_and_copies_nothing() {
+    let mut f = matching_fixture();
+    activity(&f);
+    let parked = park_keeping_view(&mut f);
+    let name = format!("{}1", ikigai_layers::at_rest::BACKUP_PREFIX);
+    let (_, hybrid, copy) = stopped_after_its_copy(&f, true, Some(&name), true);
+    assert_eq!(resume(&mut f, &hybrid), vec![copy]);
+    drop(parked);
+}
+
+#[test]
+fn a_mark_left_behind_when_going_back_does_not_stop_the_copy() {
+    // The operator went back and left the mark, which names a full copy. Nothing in the state
+    // is sealed to a hybrid identity, so no reseal is under way: it copies again.
+    let mut f = matching_fixture();
+    activity(&f);
+    let parked = park_keeping_view(&mut f);
+    let name = format!("{}1", ikigai_layers::at_rest::BACKUP_PREFIX);
+    let (old, hybrid, first) = stopped_after_its_copy(&f, true, Some(&name), false);
+    let copies = resume(&mut f, &hybrid);
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    assert_eq!(copies[0], first);
+    for (file, bytes) in headers(&copies[1]) {
+        age::decrypt(&old, &bytes).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    }
+    drop(parked);
+}
+
+#[test]
+fn a_mark_naming_a_copy_that_is_gone_or_empty_copies_again() {
+    for full in [false, true] {
+        let mut f = matching_fixture();
+        activity(&f);
+        let parked = park_keeping_view(&mut f);
+        // Empty: its contents were moved back. Full but not named: the mark was written
+        // and the run stopped before its own copy was renamed into place.
+        let mark = if full {
+            format!("{}2", ikigai_layers::at_rest::BACKUP_PREFIX)
+        } else {
+            format!("{}1", ikigai_layers::at_rest::BACKUP_PREFIX)
+        };
+        let (old, hybrid, copy) = stopped_after_its_copy(&f, full, Some(&mark), false);
+        let copies = resume(&mut f, &hybrid);
+        assert_eq!(copies.len(), 2, "{copies:?}");
+        assert_eq!(copies[0], copy);
+        // The new copy is the state as the older release left it.
+        for (file, bytes) in headers(&copies[1]) {
+            age::decrypt(&old, &bytes).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        }
+        drop(parked);
+    }
+}
+
+#[test]
+fn state_from_0_14_with_no_mark_keeps_a_stopped_runs_copy_and_otherwise_copies() {
+    // A stopped 0.14.0 to 0.14.2 run that had sealed files again: only a run sealing them
+    // again writes a hybrid file into state an older release wrote, so the copy is the first.
+    let mut f = matching_fixture();
+    activity(&f);
+    let parked = park_keeping_view(&mut f);
+    let (_, hybrid, copy) = stopped_after_its_copy(&f, true, None, true);
+    assert_eq!(resume(&mut f, &hybrid), vec![copy]);
+    drop(parked);
+
+    // Nothing sealed again yet: a stopped run, or a second upgrade with the hybrid key put
+    // first by hand? It cannot tell, so it copies: an extra copy is better than none.
+    let mut f = matching_fixture();
+    activity(&f);
+    let parked = park_keeping_view(&mut f);
+    let (_, hybrid, copy) = stopped_after_its_copy(&f, true, None, false);
+    let copies = resume(&mut f, &hybrid);
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    assert_eq!(copies[0], copy);
+    drop(parked);
+
+    // Files sealed again, but the only copy is an empty folder: not a copy, so it copies.
+    let mut f = matching_fixture();
+    activity(&f);
+    let parked = park_keeping_view(&mut f);
+    let (_, hybrid, copy) = stopped_after_its_copy(&f, false, None, true);
+    let copies = resume(&mut f, &hybrid);
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    assert_eq!(copies[0], copy);
+    assert!(files(&copies[1]).len() > 1, "the new copy holds the state");
+    drop(parked);
 }

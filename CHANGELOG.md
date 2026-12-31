@@ -11,6 +11,9 @@ before this release from JSON-LD the new rule refuses is read, followed and open
 A client that writes JSON-LD whose context chains terms more than 64 deep maps those terms to
 full IRIs, or writes Turtle.
 
+An operator who went back from a hybrid-sealed state to an older release and now upgrades again
+follows the README's new steps for that; see Fixed below.
+
 ### Changed
 
 - An entry or tuple whose JSON-LD context has terms that lead to one another more than 64 deep
@@ -24,6 +27,22 @@ full IRIs, or writes Turtle.
   and arrays deeper than 64 (MAX_JSON_NESTING): …``, from ikigai-rdf, in place of ``JSON-LD
   nested N levels deep, over the bound of 64: …``. It is still `invalid-argument` on
   `content`. `channel::MAX_JSON_DEPTH` (still 64) and `channel::json_depth` keep working.
+
+### Fixed
+
+- Upgrading a second time, after going back to an older release, now always copies the state
+  first (ledger #5508). Before, a key file whose first identity was already hybrid, as when the
+  operator put one there by hand, was taken for a stopped run being resumed, and the copy from
+  the first upgrade was kept instead of a new one: what the older release wrote in between was
+  in no copy. A run with `Migration::Reseal` now writes `<state>/.reseal-under-way`, naming its
+  copy, before it makes the copy, and removes it once every file is sealed again; only a run
+  that finds it, naming a copy that holds something, and some file already sealed again, keeps
+  that copy. State from 0.14.0 to
+  0.14.2 has no such file: the copy is kept only when the stopped run had already sealed files
+  to the hybrid identity, and otherwise a new copy is made. An empty `.before-hybrid-*` folder
+  no longer counts as a copy. The README now says how to go back (move everything but the
+  copies out of the state directory, then copy the newest copy's contents in) and how to
+  upgrade again after going back.
 
 ## 0.14.2
 
