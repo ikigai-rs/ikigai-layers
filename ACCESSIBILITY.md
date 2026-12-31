@@ -53,6 +53,16 @@ presentation has not been evaluated here.
   budget of 6144 bytes, so no entries answer of layer `example` could hold it: send a smaller
   entry (the host stores newlines, quotes and control characters in literals escaped, which can
   grow them several times, and writes full IRIs in place of your prefixes)``.
+- **Nesting refusals** (`src/channel.rs`, ledger #5512): `say` and `out` refuse, as
+  `invalid-argument` on `content`, JSON-LD that nests objects and arrays more than 64 deep
+  (``this JSON-LD nests JSON objects and arrays deeper than 64 (MAX_JSON_NESTING): … Real
+  JSON-LD nests about 10 deep at most; flatten this one``), a context whose terms lead to one
+  another more than 64 deep (``this JSON-LD has a context whose terms lead to one another more
+  than 64 deep (MAX_JSON_LD_CONTEXT_DEPTH), counting `@id`, `@type`, `@reverse`, `@index`, a
+  prefix before a colon and scoped contexts. Map those terms to full IRIs to shorten the
+  chain``), and JSON that is not well formed, naming the byte. These sentences come from
+  ikigai-rdf; before 0.14.3 the nesting refusal read ``JSON-LD nested N levels deep, over the
+  bound of 64: an entry is one subject, and no entry needs more``.
 - **Feed answers** (`src/feeds/`): a feed layer's entries also come as Atom 1.0 XML
   (`as=application/atom+xml`), written from the SELECT's rows by a stylesheet (a missing title
   is written `(untitled)`), its graph as RSS 2.0 (`as=application/rss+xml`), and its graph and scheme as JSON-LD and JSON. RSS uses the feed label as author unless the author opted in, and escapes plain text bodies for HTML readers.
@@ -220,6 +230,7 @@ above; they describe code inspection, not a user evaluation.
 | Public join answers, refusals and counts | Pass | `tests/join.rs`: covers non-public layers, denied fingerprints, certificate and address limits (including IPv6 /64), expired identities, bad descriptors, labeled plain answers, three count fields, counts under five and unknown count faces. Does not evaluate reading or navigating the output with assistive technology. |
 | State key refusal guidance | Pass | `tests/at_rest.rs`: `a_key_another_account_can_read_or_write_is_refused_naming_the_chmod`, `a_key_in_a_directory_another_account_can_write_is_refused_naming_the_chmod`, `a_path_with_a_space_is_quoted_in_the_chmod`. Checks command text and quoting on Unix, not user comprehension. |
 | Post-quantum upgrade refusals and stderr lines | Pass | `tests/at_rest.rs`: `an_older_release_state_is_refused_then_upgraded_to_hybrid` checks the refusal names the key file, `Migration::Reseal` and `age-keygen -pq`; `an_x25519_key_the_host_cannot_rewrite_is_refused_with_the_manual_step` checks the manual step; `tests/upgrade.rs` checks the refusal for state from every tag. The reminder at every open is asserted by `every_open_names_what_the_upgrade_kept_until_it_is_gone` (one line, naming each leftover, absent once they are gone); the other stderr lines were read in the test output (`cargo test --test upgrade -- --nocapture`, Cargo 1.100.1), not asserted. Checks wording, not user comprehension. |
+| JSON-LD nesting and context refusals | Pass | Added 2026-12-30 (ledger #5512) and repeated by CI: `tests/json_ld_context.rs::a_chained_context_is_refused_before_the_parse` checks that each refusal is on `content` and names the context rule or the malformed JSON, and that the next write is answered; `tests/audit.rs::deeply_nested_json_ld_is_refused_not_a_stack_overflow` checks the nesting refusal. Cargo/rustc 1.100.1. Checks wording, not how a client presents it. |
 | Entries truncation note and paging refusals | Pass | Added 2026-12-05 (ledger #4749) and repeated by CI: `tests/entries_window.rs` pins the Turtle note's exact sentence and its `layers:continueAfter` triple, the JSON-LD `continueAfter` node, the metadata note, the `last=` refusals naming both arguments and the `over-budget` refusal's exact sentence (entry, size, budget, what to do); `tests/feed_layers.rs::the_byte_budget_ends_a_feed_answer_in_every_face_and_says_where_to_continue` pins the Atom comment; `a_budget_below_the_largest_entry_max_and_the_overhead_is_refused_at_load_naming_both` and `with_a_budget_say_refuses_an_entry_whose_stored_form_would_pass_it` pin the load and write refusals' values. Cargo/rustc 1.100.1. Checks wording and placement, not how a client presents it. |
 | Machine-readable alternatives | Pass | `tests/json.rs`: write answers, entry and graph JSON-LD, tuple and receipt JSON, unknown faces and `every_json_face_is_declared`; join and feed-layer suites cover their own faces. These are representation checks, not an evaluation of any client's accessible presentation. |
 | Binary line labels, help streams and exit routing | Pass | `git show 92e37d7:src/bin/ikigai-layers.rs`: inspected `run`, `main`, `grants` and `onboard_setup` for labels, help on stdout, errors on stderr and exit codes. Source review only; no manual terminal usability pass. |

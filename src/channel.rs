@@ -489,7 +489,8 @@ pub struct Draft {
 /// `{` or `[`.
 ///
 /// Refused (as a bad `content`): more than the layer's `entry_max` bytes; JSON-LD nested
-/// deeper than [`MAX_JSON_DEPTH`], or Turtle triple terms deeper than [`ikigai_rdf::MAX_TURTLE_NESTING`]; a parse error;
+/// deeper than [`MAX_JSON_DEPTH`], a JSON-LD context whose terms lead to one another more than
+/// [`ikigai_rdf::MAX_JSON_LD_CONTEXT_DEPTH`] deep, or Turtle triple terms deeper than [`ikigai_rdf::MAX_TURTLE_NESTING`]; a parse error;
 /// a named graph; anything but exactly one
 /// subject, `<urn:layer:new>` or one blank node; a
 /// blank node or a quoted triple anywhere else; any of the three stamps
@@ -584,7 +585,8 @@ pub fn draft(def: &LayerDef, content: &[u8]) -> Result<Draft, Error> {
 
 /// Parse what a writer sent: Turtle, or JSON-LD when it starts with `{` or `[`, at most the
 /// layer's `entry_max` bytes (and at most [`MAX_JSON_DEPTH`] or [`ikigai_rdf::MAX_TURTLE_NESTING`] triple-term levels
-/// deep, before anything is parsed), in the default graph only. What the triples may say is the
+/// deep, with JSON-LD context terms leading to one another at most
+/// [`ikigai_rdf::MAX_JSON_LD_CONTEXT_DEPTH`] deep, before anything is parsed), in the default graph only. What the triples may say is the
 /// caller's (each model's) to check.
 pub(crate) fn parse_content(def: &LayerDef, content: &[u8]) -> Result<Vec<Triple>, Error> {
     if content.len() > def.entry_max {
@@ -598,13 +600,14 @@ pub(crate) fn parse_content(def: &LayerDef, content: &[u8]) -> Result<Vec<Triple
     let first = content.iter().find(|b| !b.is_ascii_whitespace());
     let json = matches!(first, Some(b'{') | Some(b'['));
     if json {
-        let depth = json_depth(content);
-        if depth > MAX_JSON_DEPTH {
-            return Err(invalid(format!(
-                "JSON-LD nested {depth} levels deep, over the bound of {MAX_JSON_DEPTH}: an entry \
-                 is one subject, and no entry needs more"
-            )));
-        }
+        // One pass with no recursion, before anything is parsed: objects and arrays at most
+        // MAX_JSON_DEPTH deep, a context whose terms lead to one another at most
+        // ikigai_rdf::MAX_JSON_LD_CONTEXT_DEPTH deep, and nothing but well-formed JSON (one
+        // document, nothing after it).
+        ikigai_rdf::check_json_nesting(content, "content").map_err(|e| match e {
+            Error::InvalidArgument { detail, .. } => invalid(detail),
+            other => invalid(other.to_string()),
+        })?;
     } else {
         let text = std::str::from_utf8(content).map_err(|e| invalid(format!("not Turtle: {e}")))?;
         rdf::check_turtle_nesting(text, "content").map_err(|message| {
@@ -641,11 +644,16 @@ pub(crate) fn parse_content(def: &LayerDef, content: &[u8]) -> Result<Vec<Triple
 /// thread, the stack a door's runtime gives each worker (the audit of 2026-10-11). An entry
 /// is one subject whose other nodes are IRIs, so real entries nest a handful of levels; 64
 /// is the bound ikigai-store puts on SPARQL nesting, for the same reason.
-pub const MAX_JSON_DEPTH: usize = 64;
+///
+/// Writes are checked with [`ikigai_rdf::check_json_nesting`], whose bound,
+/// [`ikigai_rdf::MAX_JSON_NESTING`], is this number; it also bounds how deep a context's terms
+/// lead to one another.
+pub const MAX_JSON_DEPTH: usize = ikigai_rdf::MAX_JSON_NESTING;
 
 /// The deepest nesting of objects and arrays in `json`, read byte by byte with no
 /// recursion, outside strings (an escaped quote does not end one). Not a validator: the
-/// parser judges the rest.
+/// parser judges the rest. Kept for callers; writes are checked with
+/// [`ikigai_rdf::check_json_nesting`], which also bounds JSON-LD context chains.
 ///
 /// ```
 /// use ikigai_layers::channel::json_depth;

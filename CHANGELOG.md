@@ -1,6 +1,34 @@
 # Changelog
 
-## Unreleased
+## 0.14.3
+
+### Upgrade from older versions
+
+Nothing stored changes, and no configuration needs an edit. Entries and tuples are stored as
+the Turtle of their triples, never as the JSON-LD they were written in, so an entry written
+before this release from JSON-LD the new rule refuses is read, followed and opened as before
+(`tests/json_ld_context.rs::an_entry_stored_from_a_chained_context_still_reads_and_opens`).
+A client that writes JSON-LD whose context chains terms more than 64 deep maps those terms to
+full IRIs, or writes Turtle.
+
+An operator who went back from a hybrid-sealed state to an older release and now upgrades again
+follows the README's new steps for that; see Fixed below.
+
+### Changed
+
+- An entry or tuple whose JSON-LD context has terms that lead to one another more than 64 deep
+  is refused before the parse (ledger #5512), as is JSON-LD that is not one well-formed JSON
+  document (text after the body, for one). A term leads to another through its mapping, its
+  `@id`, `@type`, `@reverse` or `@index`, a prefix before a colon, or a scoped context; a
+  repeated `@context` counts each one, and names such as `@1` count as terms. A context of
+  any number of independent terms is still written. The check is ikigai-rdf 0.7.2's
+  `check_json_nesting`, which this release requires, in place of `json_depth`.
+- The refusal of JSON-LD nested more than 64 deep now reads ``this JSON-LD nests JSON objects
+  and arrays deeper than 64 (MAX_JSON_NESTING): …``, from ikigai-rdf, in place of ``JSON-LD
+  nested N levels deep, over the bound of 64: …``. It is still `invalid-argument` on
+  `content`. `channel::MAX_JSON_DEPTH` (still 64) and `channel::json_depth` keep working.
+
+### Fixed
 
 - Upgrading a second time, after going back to an older release, now always copies the state
   first (ledger #5508). Before, a key file whose first identity was already hybrid, as when the
