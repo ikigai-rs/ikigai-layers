@@ -1,6 +1,6 @@
 [package]
 name = "ikigai-layers"
-version = "0.14.2"
+version = "0.14.3"
 edition = "2021"
 # The toolchain the shared CI's msrv job builds and tests on: the line the ecosystem's other
 # declared crates (ikigai-script, ikigai-log, ikigai-cms-web) hold. Nothing here needs more
@@ -82,7 +82,7 @@ ikigai-core = "0.5.7"
 # 0.6.0 is the release on core 0.4 (the linkeddata workspace's).
 # 0.7.0 is the release on core 0.5 (the cascade, ledger #4656).
 # ⚠ `"0.7.0"` is `<0.8.0`.
-ikigai-rdf = { version = "0.7.0", default-features = false }
+ikigai-rdf = { version = "0.7.2", default-features = false }
 # The space a tuplespace layer fronts: intray's `urn:space:{name}` endpoint, linked and
 # invoked privately under the host's own `urn:cap:space:*` (core gives an endpoint no way to
 # issue above its caller's capability, so the space is a value the host owns, never a name it

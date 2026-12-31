@@ -778,7 +778,8 @@ urn:layer:talk:entry:01m4hhr0z80000000000001
 ```
 
 Turtle or JSON-LD, about `<urn:layer:new>` (or one blank node); JSON-LD or Turtle nested more
-than 64 levels deep is refused before it is parsed. What is stored:
+than 64 levels deep, and JSON-LD whose context has terms that lead to one another more than 64
+deep, are refused before they are parsed. What is stored:
 
 ```turtle
 <urn:layer:talk:entry:01m4hhr0z80000000000001> a ik:Message ;

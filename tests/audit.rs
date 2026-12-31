@@ -239,7 +239,7 @@ fn depth_probe(write: &str) -> String {
 fn deeply_nested_json_ld_is_refused_not_a_stack_overflow() {
     let said = depth_probe("say");
     assert!(
-        said.starts_with("refused content: ") && said.contains("nested"),
+        said.starts_with("refused content: ") && said.contains("nests JSON objects and arrays"),
         "a refusal on content, not {said}"
     );
     let dropped = depth_probe("out");
