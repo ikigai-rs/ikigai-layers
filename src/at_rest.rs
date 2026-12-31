@@ -680,10 +680,11 @@ pub(crate) fn feed_sealed_classical(text: &str) -> bool {
 ///
 /// Which copy belongs to the reseal under way is recorded in [`RESEAL_MARK`] (ledger #5508):
 /// written, naming the copy, BEFORE the copy is made, and removed by [`finish_reseal`] once
-/// every file is sealed again. A run that finds the mark naming a copy that holds something
-/// resumes a stopped one: that copy is the state as the older release left it, and a new one
-/// would hold files the stopped run had already sealed again, so it is kept and nothing is
-/// copied. Without the mark (no reseal is under way, or 0.14.0 to 0.14.2 stopped one, which
+/// every file is sealed again. A run that finds the mark naming a copy that holds something,
+/// and some file already sealed to a hybrid identity, resumes a stopped one: that copy is the
+/// state as the older release left it, and a new one would hold files the stopped run had
+/// already sealed again, so it is kept and nothing is copied. With no such file the mark may
+/// have been left behind when the operator went back, so the state is copied again. Without the mark (no reseal is under way, or 0.14.0 to 0.14.2 stopped one, which
 /// wrote none), a copy is made whenever a file is still sealed to X25519, however the key
 /// file begins, so a second upgrade after going back copies what the older release wrote.
 /// The one exception is a stopped run of 0.14.0 to 0.14.2 that can be told apart: `resuming`
@@ -702,11 +703,6 @@ pub(crate) fn backup_state(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("read {}: {e}", mark.display())),
     };
-    if let Some(name) = &marked {
-        if is_backup_name(name) && holds_copy(&state_dir.join(name)) {
-            return Ok(None);
-        }
-    }
     let mut needed = false;
     let mut resealed = false;
     for file in files {
@@ -730,6 +726,11 @@ pub(crate) fn backup_state(
     }
     if !needed {
         return Ok(None);
+    }
+    if let Some(name) = &marked {
+        if resealed && is_backup_name(name) && holds_copy(&state_dir.join(name)) {
+            return Ok(None);
+        }
     }
     if marked.is_none() && resuming && resealed {
         if let Some(first) = state_backups(state_dir)

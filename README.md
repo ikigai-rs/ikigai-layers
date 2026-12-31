@@ -1468,8 +1468,9 @@ envelope encryption. File names keep their suffixes; what is in a file says what
      any file is still sealed to X25519, before any is sealed again. Plaintext from before
      0.3.0 is not copied: a copy would keep it in the clear. Before the copy is made,
      `<state>/.reseal-under-way` is written, naming it; it is removed once every file is
-     sealed again. A run that resumes one that stopped keeps the copy it names and makes no
-     other, so there is one copy to go back to, as the older release left the state. With no
+     sealed again. A run that resumes one that stopped after it had sealed a file
+     keeps the copy it names and makes no other, so that copy is the state as the older
+     release left it. With no
      such file (no run stopped, or 0.14.0 to 0.14.2 stopped one, which wrote none) a copy is
      made, however the key file begins, unless a run from those releases visibly stopped
      half-way: some files already sealed to the hybrid identity, beside a copy that holds

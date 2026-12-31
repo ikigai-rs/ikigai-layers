@@ -8,7 +8,8 @@
   the first upgrade was kept instead of a new one: what the older release wrote in between was
   in no copy. A run with `Migration::Reseal` now writes `<state>/.reseal-under-way`, naming its
   copy, before it makes the copy, and removes it once every file is sealed again; only a run
-  that finds it, naming a copy that holds something, keeps that copy. State from 0.14.0 to
+  that finds it, naming a copy that holds something, and some file already sealed again, keeps
+  that copy. State from 0.14.0 to
   0.14.2 has no such file: the copy is kept only when the stopped run had already sealed files
   to the hybrid identity, and otherwise a new copy is made. An empty `.before-hybrid-*` folder
   no longer counts as a copy. The README now says how to go back (move everything but the

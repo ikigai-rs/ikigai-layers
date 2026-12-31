@@ -1509,6 +1509,24 @@ fn a_stopped_run_that_marked_its_copy_keeps_it_and_copies_nothing() {
 }
 
 #[test]
+fn a_mark_left_behind_when_going_back_does_not_stop_the_copy() {
+    // The operator went back and left the mark, which names a full copy. Nothing in the state
+    // is sealed to a hybrid identity, so no reseal is under way: it copies again.
+    let mut f = matching_fixture();
+    activity(&f);
+    let parked = park_keeping_view(&mut f);
+    let name = format!("{}1", ikigai_layers::at_rest::BACKUP_PREFIX);
+    let (old, hybrid, first) = stopped_after_its_copy(&f, true, Some(&name), false);
+    let copies = resume(&mut f, &hybrid);
+    assert_eq!(copies.len(), 2, "{copies:?}");
+    assert_eq!(copies[0], first);
+    for (file, bytes) in headers(&copies[1]) {
+        age::decrypt(&old, &bytes).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    }
+    drop(parked);
+}
+
+#[test]
 fn a_mark_naming_a_copy_that_is_gone_or_empty_copies_again() {
     for full in [false, true] {
         let mut f = matching_fixture();
