@@ -33,8 +33,10 @@
 //! the state directory into `<state>/.before-hybrid-<time>/`, and seals every file again to the
 //! hybrid identity. Each step says what it did in one line on stderr, is atomic (a temporary
 //! file renamed into place) and is skipped when there is nothing for it to do, so a run that
-//! stopped part-way is finished by running it again. An older release cannot read a hybrid
-//! identity or a hybrid file: going back to one means restoring both copies.
+//! stopped part-way is finished by running it again (the copy that belongs to the run is named
+//! in `<state>/.reseal-under-way` until it finishes, [`RESEAL_MARK`]). An older release cannot
+//! read a hybrid identity or a hybrid file: going back to one means restoring both copies, and
+//! upgrading again copies the state again.
 //!
 //! On unix the file and the directory holding it must be closed to every other account
 //! ([`StateKey::load`]): `age-keygen -o` writes a file that is.
@@ -676,38 +678,70 @@ pub(crate) fn feed_sealed_classical(text: &str) -> bool {
 /// stderr. Answers the copy, or `None` when nothing needs it, so a run after a finished one
 /// copies nothing. A name that begins with a dot is never a layer's.
 ///
-/// When `resuming` (the key file already began with a hybrid identity, so an earlier run did
-/// step one) and a complete copy is already there, that copy is the state as the older release
-/// left it, and a new one would hold files the stopped run had already sealed again: it is
-/// kept, and nothing is copied. A run that starts from an X25519 key (a first upgrade, or one
-/// after a downgrade) always copies, so the newest copy is what to restore.
+/// Which copy belongs to the reseal under way is recorded in [`RESEAL_MARK`] (ledger #5508):
+/// written, naming the copy, BEFORE the copy is made, and removed by [`finish_reseal`] once
+/// every file is sealed again. A run that finds the mark naming a copy that holds something
+/// resumes a stopped one: that copy is the state as the older release left it, and a new one
+/// would hold files the stopped run had already sealed again, so it is kept and nothing is
+/// copied. Without the mark (no reseal is under way, or 0.14.0 to 0.14.2 stopped one, which
+/// wrote none), a copy is made whenever a file is still sealed to X25519, however the key
+/// file begins, so a second upgrade after going back copies what the older release wrote.
+/// The one exception is a stopped run of 0.14.0 to 0.14.2 that can be told apart: `resuming`
+/// (the key file already began with a hybrid identity), a copy that holds something, and some
+/// file already sealed to a hybrid identity, which no older release writes. That copy is the
+/// first, so it is marked and kept. When it cannot tell, it copies: an extra copy is better
+/// than none.
 pub(crate) fn backup_state(
     state_dir: &Path,
     files: &[PathBuf],
     resuming: bool,
 ) -> Result<Option<PathBuf>, String> {
-    if resuming && !state_backups(state_dir).is_empty() {
-        return Ok(None);
+    let mark = state_dir.join(RESEAL_MARK);
+    let marked = match std::fs::read_to_string(&mark) {
+        Ok(name) => Some(name.trim().to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("read {}: {e}", mark.display())),
+    };
+    if let Some(name) = &marked {
+        if is_backup_name(name) && holds_copy(&state_dir.join(name)) {
+            return Ok(None);
+        }
     }
     let mut needed = false;
+    let mut resealed = false;
     for file in files {
         let bytes = match std::fs::read(file) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(format!("read {}: {e}", file.display())),
         };
-        let stale = if file.file_name().is_some_and(|n| n == "feed.log") {
-            feed_sealed_classical(&String::from_utf8_lossy(&bytes))
+        if file.file_name().is_some_and(|n| n == "feed.log") {
+            let text = String::from_utf8_lossy(&bytes);
+            needed |= feed_sealed_classical(&text);
+            resealed |= text.lines().any(|line| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(line)
+                    .is_ok_and(|bytes| sealed_hybrid(&bytes))
+            });
         } else {
-            sealed_classical(&bytes)
-        };
-        if stale {
-            needed = true;
-            break;
+            needed |= sealed_classical(&bytes);
+            resealed |= sealed_hybrid(&bytes);
         }
     }
     if !needed {
         return Ok(None);
+    }
+    if marked.is_none() && resuming && resealed {
+        if let Some(first) = state_backups(state_dir)
+            .into_iter()
+            .rev()
+            .find(|copy| holds_copy(copy))
+        {
+            let name = first.file_name().unwrap_or_default().to_string_lossy();
+            replace(&mark, name.as_bytes())?;
+            sync_dir(state_dir)?;
+            return Ok(None);
+        }
     }
     // A copy a crashed run left half-made is not a backup.
     for entry in
@@ -727,6 +761,10 @@ pub(crate) fn backup_state(
         target = state_dir.join(format!("{name}-{n}"));
         n += 1;
     }
+    // The mark first: a crash before the copy is renamed into place leaves it naming no copy,
+    // and nothing is sealed again until the copy is there, so the next run copies again.
+    let target_name = target.file_name().unwrap_or_default().to_string_lossy();
+    replace(&mark, target_name.as_bytes())?;
     let partial = PathBuf::from(format!("{}{}", target.display(), crate::channel::PARTIAL));
     copy_state(state_dir, &partial, true)?;
     std::fs::rename(&partial, &target)
@@ -741,6 +779,48 @@ pub(crate) fn backup_state(
         target.display()
     );
     Ok(Some(target))
+}
+
+/// The file in the state directory that says a reseal is under way and names, on its one
+/// line, the copy of the state directory that belongs to it (ledger #5508). An open with
+/// [`Migration::Reseal`] writes it before the copy is made and removes it once every file is
+/// sealed again. Its name begins with a dot, so it is never a layer's.
+pub const RESEAL_MARK: &str = ".reseal-under-way";
+
+/// After every file is sealed again by an open with [`Migration::Reseal`]: remove
+/// [`RESEAL_MARK`], so the next upgrade (after going back to an older release) copies again.
+pub(crate) fn finish_reseal(state_dir: &Path) -> Result<(), String> {
+    let mark = state_dir.join(RESEAL_MARK);
+    match std::fs::remove_file(&mark) {
+        Ok(()) => sync_dir(state_dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("remove {}: {e}", mark.display())),
+    }
+}
+
+/// Whether `name` is that of a complete copy of the state directory, and nothing more (no
+/// path separator, no `.partial`).
+fn is_backup_name(name: &str) -> bool {
+    name.starts_with(BACKUP_PREFIX)
+        && !name.ends_with(crate::channel::PARTIAL)
+        && !name.contains(['/', '\\'])
+}
+
+/// Whether a copy of the state directory holds anything: an empty `.before-hybrid-*` folder,
+/// left after its contents were moved back, is not a copy.
+fn holds_copy(copy: &Path) -> bool {
+    std::fs::read_dir(copy).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// Whether a file is a complete age file sealed to a recipient that is not X25519 (a hybrid
+/// one, which no release before 0.14.0 wrote): read from the header alone, with no key.
+fn sealed_hybrid(bytes: &[u8]) -> bool {
+    bytes.starts_with(MAGIC)
+        && !sealed_classical(bytes)
+        && bytes
+            .split(|&b| b == b'\n')
+            .skip(1)
+            .any(|line| line.starts_with(b"---"))
 }
 
 /// The complete copies of the state directory an upgrade kept (not a half-made `.partial`
@@ -779,14 +859,14 @@ pub(crate) fn sync_dir(dir: &Path) -> Result<(), String> {
 pub const BACKUP_PREFIX: &str = ".before-hybrid-";
 
 /// Copy the tree at `from` to `to` (`0700` directories, `0600` files); at the top, without the
-/// lock and earlier copies.
+/// lock, the reseal's mark and earlier copies.
 fn copy_state(from: &Path, to: &Path, top: bool) -> Result<(), String> {
     private_dir(to)?;
     for entry in std::fs::read_dir(from).map_err(|e| format!("read {}: {e}", from.display()))? {
         let entry = entry.map_err(|e| format!("read {}: {e}", from.display()))?;
         let name = entry.file_name();
         let text = name.to_string_lossy();
-        if top && (text == "host.lock" || text.starts_with(BACKUP_PREFIX)) {
+        if top && (text == "host.lock" || text == RESEAL_MARK || text.starts_with(BACKUP_PREFIX)) {
             continue;
         }
         let kind = entry

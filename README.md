@@ -1466,9 +1466,15 @@ envelope encryption. File names keep their suffixes; what is in a file says what
      step: put an `age-keygen -pq` identity first yourself and run the migration again.
   2. **A copy of the state directory**, `<state>/.before-hybrid-<unix seconds>/`, taken when
      any file is still sealed to X25519, before any is sealed again. Plaintext from before
-     0.3.0 is not copied: a copy would keep it in the clear. A run that resumes one that
-     stopped after its copy was complete keeps that copy and makes no other, so there is one
-     copy to go back to, as the older release left the state.
+     0.3.0 is not copied: a copy would keep it in the clear. Before the copy is made,
+     `<state>/.reseal-under-way` is written, naming it; it is removed once every file is
+     sealed again. A run that resumes one that stopped keeps the copy it names and makes no
+     other, so there is one copy to go back to, as the older release left the state. With no
+     such file (no run stopped, or 0.14.0 to 0.14.2 stopped one, which wrote none) a copy is
+     made, however the key file begins, unless a run from those releases visibly stopped
+     half-way: some files already sealed to the hybrid identity, beside a copy that holds
+     something. When it cannot tell, it copies: an extra copy is better than none. An empty
+     `.before-hybrid-*` folder is not a copy.
   3. **Every file sealed again** to the hybrid identity, as rotation below does.
 
   The key file's directory is synced after its rewrite, and the state directory after its
@@ -1480,10 +1486,26 @@ envelope encryption. File names keep their suffixes; what is in a file says what
   copy of the state carries it. Until they are gone, every open says so in one line on stderr,
   naming each.
 - **Going back to an older release.** An older release reads neither a hybrid identity nor a
-  hybrid file. Stop the host, put `state.key.before-hybrid` back as the key file, and move the
-  contents of `<state>/.before-hybrid-<…>/` back over the state directory. Anything written
-  after the upgrade is lost: it is sealed to a key the older release cannot use. Opening the
-  newer release again upgrades as the first time did.
+  hybrid file. Stop the host and put `state.key.before-hybrid` back as the key file. Then
+  restore the state from the NEWEST copy, `<state>/.before-hybrid-<…>/` with the largest
+  number:
+  1. Move everything else in `<state>/` out of it, to a directory outside it: every layer
+     directory and every file, `.reseal-under-way` too if it is there. Only the
+     `.before-hybrid-*` folders stay. Do not move the copy's contents over the upgraded
+     files: `mv` stops on a folder that is not empty, and a merge leaves files sealed to the
+     hybrid identity, which the older release cannot open.
+  2. Copy the newest copy's contents into `<state>/`, for example
+     `cp -Rp <state>/.before-hybrid-<…>/. <state>/`. Keep the copy itself until you are sure
+     you will not upgrade again; an empty `.before-hybrid-*` folder left after moving its
+     contents counts for nothing.
+
+  Anything written after the upgrade is lost: it is sealed to a key the older release cannot
+  use. Delete what you moved out once the older release runs.
+- **Upgrading again after going back.** Open the newer release with `Migration::Reseal` as
+  the first time: it copies the state again, to a new `.before-hybrid-*` folder, so the
+  newest copy holds what the older release wrote in between. This holds whether the host
+  adds the hybrid identity to the key file or you put one first by hand. The older copies
+  stay: delete them once you no longer need them.
 - **Rotation is the same option.** The identity file may hold several identities: files are
   sealed to the FIRST and opened with any. Put the new identity first and keep the old one
   after it, open once with `Migration::Reseal` (everything sealed only to the old identity is
