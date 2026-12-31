@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.14.4
+
+### Upgrade from older versions
+
+Nothing stored changes, and no configuration needs an edit. Only a new write is held to the
+maximums below. Stored entries are not held to them
+(`tests/parsed_max.rs::an_entry_stored_past_the_maximum_still_reads_and_opens`). A client whose
+write is now refused shortens the IRIs its prefixes or JSON-LD terms stand for, writes fewer
+names, or sends smaller entries.
+
+### Changed
+
+- `say` and `out` refuse, as `invalid-argument` on `content`, a write that comes to more than 512
+  times the layer's `entry_max` once parsed, at least 8 MiB and at most 32 MiB
+  (`channel::parsed_max`). Every name is counted in full, wherever a prefix or a term wrote it
+  short, and each triple counts 256 bytes more. JSON-LD is counted from its text, before the
+  parse, by an estimate that errs high; Turtle's prefixes, base and open brackets are checked
+  before the parse and its triples as they are read. The counts are ikigai-rdf 0.7.3's
+  `ParsedBytes` and `check_json_ld_expansion`, which this release requires.
+- On a layer whose `entry_max` is 512 KiB, that refuses JSON-LD of many short values from about
+  115 KB, depending on its context: short tags from about 130 KB when a term has a language
+  map, readings such as `12.34` from about 190 KB, and numbers of one digit from about 65 KB.
+  Send such an entry as Turtle, which is counted as it is read, or as several entries. Layers
+  with an `entry_max` of 64 KiB or less take all of these up to that size, but for the last
+  1 KB of one-digit numbers.
+- A scoped `@context` counts again for each value it applies to, about 2 to 3 KiB for each of
+  its terms, so on a default layer one of 12 terms is refused from about 200 such values. Define
+  those terms in the entry's own `@context`, or send the entry as Turtle.
+- `say` and `out` refuse, the same way, an entry or a tuple that would be stored as more than 8
+  times the layer's `entry_max`, and never less than 64 KiB (`channel::stored_max`): the host
+  escapes literals and writes in full the names it has no prefix for. The refusal gives both
+  sizes. Where `entries.max_bytes` is set and smaller, it applies instead, now to `out` too.
+  This is checked before the layer's shapes are.
+- A host admits one write at a time, on whichever of its layers, from before `content` is parsed
+  until the entry is stored, in the order the writes arrived. Reads, takes and settles do not
+  wait for it, and a request that is dropped before it ends gives up its place.
+- `rdf::parse_turtle` refuses Turtle whose prefixes, base and open brackets hold together more
+  than 64 MiB, or 64 times the text when that is more. It does not count triples, since it also
+  reads what the host stored. The host writes neither a base nor brackets, so its own text
+  always passes.
+- `rdf::parse_turtle_within` counts the triples too, to a maximum its caller gives. The gateway
+  participant (`gateway::parse_request`, `gateway::parse_reply`, `Asker` and `serve`) reads the
+  tuples a layer's door answers with it, to at most `rdf::MAX_ANSWER_PARSED`: what a write may
+  come to on a layer of any size.
+- A refusal by a layer's shapes gives at most 500 characters of each violation.
+
 ## 0.14.3
 
 ### Upgrade from older versions

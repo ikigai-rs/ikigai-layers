@@ -172,12 +172,53 @@ pub fn node(iri: &str) -> NamedNode {
 /// against something the author did not write. Triple-term nesting beyond
 /// [`ikigai_rdf::MAX_TURTLE_NESTING`] is
 /// refused before parsing, including answers received by participants and gateways.
+///
+/// Refused before parsing too: prefixes, a base and open brackets that hold together more than
+/// 64 MiB, or 64 times the text when that is more ([`ikigai_rdf::ParsedBytes::for_turtle`]).
+/// Its triples are NOT counted: this also reads what the host stored and its own answers of many
+/// entries, which no write's maximum holds. The host writes absolute prefixes only, no base and
+/// no brackets, so what it wrote always passes.
+///
+/// What a remote host answered is read with [`parse_turtle_within`], which counts them.
 pub fn parse_turtle(text: &str) -> Result<Vec<Triple>, String> {
     check_turtle_nesting(text, "content")?;
+    let max = text
+        .len()
+        .saturating_mul(64)
+        .max(ikigai_rdf::DEFAULT_MAX_PARSED_BYTES);
+    ikigai_rdf::ParsedBytes::for_turtle(text, None, max, "content").map_err(|e| e.to_string())?;
     TurtleParser::new()
         .for_slice(text.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
+}
+
+/// The most bytes a tuple another host answered may come to once parsed: what a write may on a
+/// layer of any size ([`parse_turtle_within`]), and 64 KiB for that host's stamps.
+pub const MAX_ANSWER_PARSED: usize = (32 << 20) + (64 << 10);
+
+/// [`parse_turtle`], for text this host did not write: its triples count too, every name in
+/// full ([`ikigai_rdf::ParsedBytes`]), and past `max` bytes the text is refused.
+///
+/// ```
+/// use ikigai_layers::rdf::parse_turtle_within;
+///
+/// let text = "@prefix p: <http://e/a-name#> . <urn:s> <urn:p> p:a, p:b, p:c .";
+/// assert_eq!(parse_turtle_within(text, 1 << 20).unwrap().len(), 3);
+/// let refusal = parse_turtle_within(text, 512).unwrap_err();
+/// assert!(refusal.contains("more than 512 bytes"), "{refusal}");
+/// ```
+pub fn parse_turtle_within(text: &str, max: usize) -> Result<Vec<Triple>, String> {
+    check_turtle_nesting(text, "content")?;
+    let mut held = ikigai_rdf::ParsedBytes::for_turtle(text, None, max, "content")
+        .map_err(|e| e.to_string())?;
+    let mut triples = Vec::new();
+    for triple in TurtleParser::new().for_slice(text.as_bytes()) {
+        let triple = triple.map_err(|e| e.to_string())?;
+        held.add_triple(&triple).map_err(|e| e.to_string())?;
+        triples.push(triple);
+    }
+    Ok(triples)
 }
 
 /// Compatibility name for the shared triple-term nesting bound.
@@ -309,6 +350,33 @@ pub fn to_turtle_with<'a>(
     triples: impl IntoIterator<Item = &'a Triple>,
     extra: &[(&str, &str)],
 ) -> String {
+    let turtle = write_turtle(triples, extra, Vec::new()).expect("writing to a Vec cannot fail");
+    String::from_utf8(turtle).expect("Turtle is UTF-8")
+}
+
+/// How many bytes [`to_turtle`] writes for `triples`, without holding them.
+#[cfg(feature = "host")]
+pub(crate) fn turtle_len<'a>(triples: impl IntoIterator<Item = &'a Triple>) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    write_turtle(triples, &[], Count(0))
+        .expect("counting cannot fail")
+        .0
+}
+
+fn write_turtle<'a, W: std::io::Write>(
+    triples: impl IntoIterator<Item = &'a Triple>,
+    extra: &[(&str, &str)],
+    out: W,
+) -> std::io::Result<W> {
     let mut serializer = TurtleSerializer::new();
     for (prefix, ns) in [
         ("ik", IK),
@@ -326,14 +394,11 @@ pub fn to_turtle_with<'a>(
             .with_prefix(prefix, ns)
             .expect("constant prefixes are valid");
     }
-    let mut writer = serializer.for_writer(Vec::new());
+    let mut writer = serializer.for_writer(out);
     for triple in triples {
-        writer
-            .serialize_triple(triple)
-            .expect("writing to a Vec cannot fail");
+        writer.serialize_triple(triple)?;
     }
-    String::from_utf8(writer.finish().expect("writing to a Vec cannot fail"))
-        .expect("Turtle is UTF-8")
+    writer.finish()
 }
 
 /// Whether any term of `triple` is a blank node.

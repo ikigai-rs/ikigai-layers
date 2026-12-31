@@ -174,8 +174,11 @@ fn deeply_nested_triple_terms_are_refused_not_a_stack_overflow() {
 fn deep_shapes_follow_the_shared_triple_term_rule() {
     for write in ["say", "out"] {
         for shape in ["reified", "bnode", "collection"] {
-            let outcome = probe(write, shape, 100_000).unwrap_or_else(|died| {
-                panic!("a `{write}` of {shape} nested 100,000 deep did not survive ({died})")
+            // Lists and collections less deep, so that what refuses them is not what they come to
+            // once parsed (`channel::parsed_max`).
+            let depth = if shape == "reified" { 100_000 } else { 20_000 };
+            let outcome = probe(write, shape, depth).unwrap_or_else(|died| {
+                panic!("a `{write}` of {shape} nested {depth} deep did not survive ({died})")
             });
             if matches!(shape, "bnode" | "collection") {
                 assert!(!outcome.contains("Turtle nested"), "{outcome}");

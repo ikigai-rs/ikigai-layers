@@ -10,7 +10,7 @@ how to report a barrier. It is not a conformance claim. Adapted from the
 | Status | Evaluation in progress. No conformance claim. |
 | Owner | the maintainers of this repository |
 | Report a barrier | [a GitHub issue](https://github.com/ikigai-rs/ikigai-layers/issues/new?labels=accessibility) with the `accessibility` label; anything security-sensitive through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-layers/security/advisories/new) |
-| Last reviewed | 2026-12-22 |
+| Last reviewed | 2026-12-31 |
 
 ## What it emits that people read
 
@@ -63,6 +63,17 @@ presentation has not been evaluated here.
   chain``), and JSON that is not well formed, naming the byte. These sentences come from
   ikigai-rdf; before 0.14.3 the nesting refusal read ``JSON-LD nested N levels deep, over the
   bound of 64: an entry is one subject, and no entry needs more``.
+- **Size once parsed** (`src/channel.rs`): `say` and `out` refuse, as `invalid-argument` on
+  `content`, a write that comes to more than the layer allows once parsed. The sentences are
+  ikigai-rdf's: each names the limit in bytes, says what counts and what to shorten or split,
+  and ends ``Nothing was written``.
+- **Size once stored** (`src/endpoints.rs`): the same two verbs refuse an entry or a tuple that
+  would be stored as more than 8 times what the layer takes: ``stored, stamped, this entry would
+  be 131073 bytes, more than the 131072 bytes layer `example` stores of one (8 times its bound of
+  16384 on what is sent, and at least 65536): send a smaller entry (…)``, with the causes the
+  entries budget's refusal gives.
+- **Shapes refusals** (`src/endpoints.rs`): each violation is at most 500 characters, and a longer
+  one ends with `…`.
 - **Feed answers** (`src/feeds/`): a feed layer's entries also come as Atom 1.0 XML
   (`as=application/atom+xml`), written from the SELECT's rows by a stylesheet (a missing title
   is written `(untitled)`), its graph as RSS 2.0 (`as=application/rss+xml`), and its graph and scheme as JSON-LD and JSON. RSS uses the feed label as author unless the author opted in, and escapes plain text bodies for HTML readers.
@@ -231,6 +242,9 @@ above; they describe code inspection, not a user evaluation.
 | State key refusal guidance | Pass | `tests/at_rest.rs`: `a_key_another_account_can_read_or_write_is_refused_naming_the_chmod`, `a_key_in_a_directory_another_account_can_write_is_refused_naming_the_chmod`, `a_path_with_a_space_is_quoted_in_the_chmod`. Checks command text and quoting on Unix, not user comprehension. |
 | Post-quantum upgrade refusals and stderr lines | Pass | `tests/at_rest.rs`: `an_older_release_state_is_refused_then_upgraded_to_hybrid` checks the refusal names the key file, `Migration::Reseal` and `age-keygen -pq`; `an_x25519_key_the_host_cannot_rewrite_is_refused_with_the_manual_step` checks the manual step; `tests/upgrade.rs` checks the refusal for state from every tag. The reminder at every open is asserted by `every_open_names_what_the_upgrade_kept_until_it_is_gone` (one line, naming each leftover, absent once they are gone); the other stderr lines were read in the test output (`cargo test --test upgrade -- --nocapture`, Cargo 1.100.1), not asserted. Checks wording, not user comprehension. |
 | JSON-LD nesting and context refusals | Pass | Added 2026-12-30 (ledger #5512) and repeated by CI: `tests/json_ld_context.rs::a_chained_context_is_refused_before_the_parse` checks that each refusal is on `content` and names the context rule or the malformed JSON, and that the next write is answered; `tests/audit.rs::deeply_nested_json_ld_is_refused_not_a_stack_overflow` checks the nesting refusal. Cargo/rustc 1.100.1. Checks wording, not how a client presents it. |
+| Size once parsed refusals | Pass | Added 2026-12-31 and repeated by CI: `tests/parsed_max.rs::a_write_past_the_maximum_is_refused_and_nothing_is_written` checks that each refusal is on `content`, gives the maximum in bytes, says to shorten the IRIs and ends "Nothing was written", for `say` and `out`. Cargo/rustc 1.100.1. Checks wording, not how a client presents it. |
+| Size once stored refusals | Pass | Added 2026-12-31 and repeated by CI: `tests/parsed_max.rs::a_write_is_stored_within_the_maximum_and_not_one_byte_past_it` checks both sizes, the noun ("entry" or "tuple") and "send a smaller"; `the_smaller_of_the_budget_and_the_maximum_applies` checks which of the two bounds the sentence names. Cargo/rustc 1.100.1. Checks wording, not how a client presents it. |
+| Shapes refusal length | Pass | Added 2026-12-31 and repeated by CI: `tests/parsed_max.rs::a_shapes_refusal_is_short_however_long_the_names_are` checks the whole refusal's length. Cargo/rustc 1.100.1. Checks length, not user comprehension. |
 | Entries truncation note and paging refusals | Pass | Added 2026-12-05 (ledger #4749) and repeated by CI: `tests/entries_window.rs` pins the Turtle note's exact sentence and its `layers:continueAfter` triple, the JSON-LD `continueAfter` node, the metadata note, the `last=` refusals naming both arguments and the `over-budget` refusal's exact sentence (entry, size, budget, what to do); `tests/feed_layers.rs::the_byte_budget_ends_a_feed_answer_in_every_face_and_says_where_to_continue` pins the Atom comment; `a_budget_below_the_largest_entry_max_and_the_overhead_is_refused_at_load_naming_both` and `with_a_budget_say_refuses_an_entry_whose_stored_form_would_pass_it` pin the load and write refusals' values. Cargo/rustc 1.100.1. Checks wording and placement, not how a client presents it. |
 | Machine-readable alternatives | Pass | `tests/json.rs`: write answers, entry and graph JSON-LD, tuple and receipt JSON, unknown faces and `every_json_face_is_declared`; join and feed-layer suites cover their own faces. These are representation checks, not an evaluation of any client's accessible presentation. |
 | Binary line labels, help streams and exit routing | Pass | `git show 92e37d7:src/bin/ikigai-layers.rs`: inspected `run`, `main`, `grants` and `onboard_setup` for labels, help on stdout, errors on stderr and exit codes. Source review only; no manual terminal usability pass. |
@@ -308,3 +322,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-la
 | 2026-12-05 | The load refusal now names the stored overhead (`entry_max` plus 2048 bytes); `say` refuses, naming both sizes, an entry whose stored form would pass a configured budget. |
 | 2026-12-22 | Enrollment and public join rate refusals give the wait in milliseconds. HTTP doors also give whole seconds in `Retry-After`. |
 | 2026-12-22 | RSS feed face: escaped body text, author opt-in, and the newest 100 entries. |
+| 2026-12-31 | The refusals of a write that comes to more than the layer allows once parsed or once stored; each violation in a shapes refusal is cut to 500 characters. |

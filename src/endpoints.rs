@@ -1520,6 +1520,9 @@ impl LayerEndpoint {
                 .lobby_rate()
                 .admit(self.layer(), &who, now.as_millis())?;
         }
+        // One write at a time on this host, from here until what it parsed is dropped.
+        let host = self.host();
+        let turn = host.turn().await;
         let draft = channel::draft(self.def(), inv.inline_arg("content")?)?;
         if let Some(feed) = &self.def().feed {
             for t in draft
@@ -1607,8 +1610,9 @@ impl LayerEndpoint {
         );
         let created = xsd_date_time(now);
         let stamped = draft.stamp(&iri, &author, &created, seq);
+        // Its stored size first: the validator copies what it is given.
+        fits(self.def(), &stamped, self.host().entries_budget())?;
         admit(self.def(), &stamped)?;
-        fits_budget(self.def(), &stamped, self.host().entries_budget())?;
         let answer = named(&iri, as_json);
         // Recorded only now that the entry is decided: a refusal above stored nothing, and
         // its token stays free for a retry.
@@ -1626,6 +1630,7 @@ impl LayerEndpoint {
             .expect("channel lock")
             .append_with(&stamped, replay)
             .map_err(Error::Endpoint)?;
+        drop((stamped, draft, turn));
         // Stale before the event is visible, in this kernel and in a feed's shared copy, so
         // whoever the event wakes reads the entry (ledger #5495).
         self.reveal(inv, Verb::Sink).await;
@@ -1729,6 +1734,8 @@ impl LayerEndpoint {
         join.check_deny(&fingerprint)?;
         // Counted before anything is parsed: the rate bounds the work a stranger causes.
         join.admit(self.layer(), &fingerprint, now)?;
+        // One write at a time on this host, as for `say`.
+        let turn = host.turn().await;
         let draft = channel::draft(self.def(), inv.inline_arg("content")?)?;
         let layers = onboard::join::check_request(&host, draft.triples(), draft.posted(), &author)?;
         let certificate = onboard::one_literal(draft.triples(), onboard::CERTIFICATE)
@@ -1750,14 +1757,16 @@ impl LayerEndpoint {
         let iri = format!("{}{id}", entry_prefix(self.layer()));
         let created = xsd_date_time(now);
         let stamped = draft.stamp(&iri, &author, &created, seq);
+        // Its stored size first: the validator copies what it is given.
+        fits(self.def(), &stamped, self.host().entries_budget())?;
         admit(self.def(), &stamped)?;
-        fits_budget(self.def(), &stamped, self.host().entries_budget())?;
         self.state
             .channel()
             .write()
             .expect("channel lock")
             .append(&stamped)
             .map_err(Error::Endpoint)?;
+        drop((stamped, draft, turn));
         self.reveal(inv, Verb::Sink).await;
         let logged = self.log_stored(Event {
             sweep: None,
@@ -2020,6 +2029,9 @@ impl LayerEndpoint {
         // The face first, as for `say`.
         let as_json = face(inv, &[TEXT, JSON])? == JSON;
         let (dropper, participants) = self.attributed(inv, "out")?;
+        // One write at a time on this host, as for `say`.
+        let host = self.host();
+        let turn = host.turn().await;
         let draft = tuplespace::draft(self.def(), inv.inline_arg("content")?)?;
         if let Some(to) = draft.addressed_to.iter().find(|p| !participants.names(p)) {
             return Err(Error::InvalidArgument {
@@ -2063,6 +2075,7 @@ impl LayerEndpoint {
         let seq = self.settle_feed()?;
         let created = xsd_date_time(now);
         let stamped = draft.stamp(&dropper, &created, seq);
+        fits(self.def(), &stamped, self.host().entries_budget())?;
         admit(self.def(), &stamped)?;
         let cid = space
             .store
@@ -2071,6 +2084,8 @@ impl LayerEndpoint {
             .map_err(|e| self.space_error(e))?;
         let meta = draft.meta(&cid, &dropper, &created, seq);
         let event = tuplespace::out_event(&meta);
+        let subject = draft.subject.clone();
+        drop((stamped, draft, turn));
         // Recorded pending, and the reads marked changed, before the event is visible (ledger
         // #5495): whoever the event wakes reads the tuple.
         let recorded = space.record_out(meta);
@@ -2097,14 +2112,14 @@ impl LayerEndpoint {
                         "<{}> is dropped, with ik:seq {seq}, but its feed event could not be \
                          logged ({e}) and it could not be taken back ({back}): it is logged \
                          before the layer's next event, or when the host next opens",
-                        draft.subject
+                        subject
                     )));
                 }
             }
         }
         drop(_write);
         self.host().notify().bump();
-        Ok(answer(&draft.subject))
+        Ok(answer(&subject))
     }
 
     /// `take`: remove one pending tuple, by its subject, atomically; the receipt naming the
@@ -3017,26 +3032,43 @@ impl Fresh {
     }
 }
 
-/// Refuse a channel entry whose stored Turtle (what every entries answer counts) is larger
-/// than the host's entries budget, when one is set (ledger #4749): `entry_max` bounds the bytes
-/// the writer sent, but the host stores the entry re-serialized and stamped, which can be
-/// larger, and an entry no answer could hold must not be accepted. With no budget there is
-/// nothing to fit and nothing is measured.
-fn fits_budget(def: &LayerDef, stamped: &[Triple], budget: Option<usize>) -> Result<()> {
-    let Some(budget) = budget else {
-        return Ok(());
-    };
-    let stored = rdf::to_turtle(stamped).len();
-    if stored <= budget {
+/// Refuse an entry or a tuple whose stored Turtle (what every answer that holds it counts) is
+/// larger than the layer stores of one, [`channel::stored_max`], or than the host's entries
+/// budget when that is set and smaller (ledger #4749): `entry_max` bounds the bytes the writer
+/// sent, but the host stores it re-serialized and stamped, which can be larger. Measured
+/// without writing it out.
+fn fits(def: &LayerDef, stamped: &[Triple], budget: Option<usize>) -> Result<()> {
+    let max = channel::stored_max(def.entry_max);
+    let bound = budget.map_or(max, |budget| budget.min(max));
+    let stored = rdf::turtle_len(stamped);
+    if stored <= bound {
         return Ok(());
     }
+    let (layer, noun) = (
+        &def.name,
+        match def.model {
+            Model::Tuplespace => "tuple",
+            _ => "entry",
+        },
+    );
+    let over = match budget {
+        Some(budget) if budget <= max && noun == "tuple" => {
+            format!("more than this host's entries budget of {budget} bytes, on layer `{layer}`")
+        }
+        Some(budget) if budget <= max => format!(
+            "more than this host's entries budget of {budget} bytes, so no entries answer of \
+             layer `{layer}` could hold it"
+        ),
+        _ => format!(
+            "more than the {max} bytes layer `{layer}` stores of one (8 times its bound of {} on \
+             what is sent, and at least 65536)",
+            def.entry_max
+        ),
+    };
     Err(channel::invalid(format!(
-        "stored, stamped, this entry would be {stored} bytes, more than this host's entries \
-         budget of {budget} bytes, so no entries answer of layer `{}` could hold it: send a \
-         smaller entry (the host stores newlines, quotes and control characters in literals \
-         escaped, which can grow them several times, and writes full IRIs in place of your \
-         prefixes)",
-        def.name
+        "stored, stamped, this {noun} would be {stored} bytes, {over}: send a smaller {noun} \
+         (the host stores newlines, quotes and control characters in literals escaped, which \
+         can grow them several times, and writes full IRIs in place of your prefixes)"
     )))
 }
 
@@ -3079,9 +3111,11 @@ fn admit(def: &LayerDef, stamped: &[Triple]) -> Result<()> {
     })
 }
 
-/// At most 20 violations, and a count of the rest.
+/// At most 20 violations, each cut to 500 characters (a path is a name the writer chose, of any
+/// length), and a count of the rest.
 fn violations(layer: &str, report: &serde_json::Value) -> String {
     const SHOWN: usize = 20;
+    const LENGTH: usize = 500;
     let all = report
         .get("violations")
         .and_then(serde_json::Value::as_array)
@@ -3109,7 +3143,12 @@ fn violations(layer: &str, report: &serde_json::Value) -> String {
                 .and_then(|c| c.as_str())
                 .map(|c| c.rsplit('#').next().unwrap_or(c))
                 .unwrap_or_default();
-            format!("{path}: {component} {message}").trim().to_string()
+            let line = format!("{path}: {component} {message}");
+            let line = line.trim();
+            match line.char_indices().nth(LENGTH) {
+                Some((end, _)) => format!("{}…", &line[..end]),
+                None => line.to_string(),
+            }
         })
         .collect();
     if all.len() > SHOWN {

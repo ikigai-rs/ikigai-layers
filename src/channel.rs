@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use ikigai_core::idempotency::{IdempotencyKey, Replay};
 use ikigai_core::Error;
+use ikigai_rdf::ParsedBytes;
 use oxrdf::{Literal, NamedNode, NamedOrBlankNode, Term, Triple};
 use oxrdfio::{RdfFormat, RdfParser};
 
@@ -490,7 +491,8 @@ pub struct Draft {
 ///
 /// Refused (as a bad `content`): more than the layer's `entry_max` bytes; JSON-LD nested
 /// deeper than [`MAX_JSON_DEPTH`], a JSON-LD context whose terms lead to one another more than
-/// [`ikigai_rdf::MAX_JSON_LD_CONTEXT_DEPTH`] deep, or Turtle triple terms deeper than [`ikigai_rdf::MAX_TURTLE_NESTING`]; a parse error;
+/// [`ikigai_rdf::MAX_JSON_LD_CONTEXT_DEPTH`] deep, or Turtle triple terms deeper than [`ikigai_rdf::MAX_TURTLE_NESTING`]; more than
+/// [`parsed_max`] bytes once parsed; a parse error;
 /// a named graph; anything but exactly one
 /// subject, `<urn:layer:new>` or one blank node; a
 /// blank node or a quoted triple anywhere else; any of the three stamps
@@ -586,7 +588,8 @@ pub fn draft(def: &LayerDef, content: &[u8]) -> Result<Draft, Error> {
 /// Parse what a writer sent: Turtle, or JSON-LD when it starts with `{` or `[`, at most the
 /// layer's `entry_max` bytes (and at most [`MAX_JSON_DEPTH`] or [`ikigai_rdf::MAX_TURTLE_NESTING`] triple-term levels
 /// deep, with JSON-LD context terms leading to one another at most
-/// [`ikigai_rdf::MAX_JSON_LD_CONTEXT_DEPTH`] deep, before anything is parsed), in the default graph only. What the triples may say is the
+/// [`ikigai_rdf::MAX_JSON_LD_CONTEXT_DEPTH`] deep, before anything is parsed; and at most
+/// [`parsed_max`] bytes once parsed), in the default graph only. What the triples may say is the
 /// caller's (each model's) to check.
 pub(crate) fn parse_content(def: &LayerDef, content: &[u8]) -> Result<Vec<Triple>, Error> {
     if content.len() > def.entry_max {
@@ -599,7 +602,8 @@ pub(crate) fn parse_content(def: &LayerDef, content: &[u8]) -> Result<Vec<Triple
     }
     let first = content.iter().find(|b| !b.is_ascii_whitespace());
     let json = matches!(first, Some(b'{') | Some(b'['));
-    if json {
+    let max = parsed_max(def.entry_max);
+    let mut held = if json {
         // One pass with no recursion, before anything is parsed: objects and arrays at most
         // MAX_JSON_DEPTH deep, a context whose terms lead to one another at most
         // ikigai_rdf::MAX_JSON_LD_CONTEXT_DEPTH deep, and nothing but well-formed JSON (one
@@ -608,6 +612,9 @@ pub(crate) fn parse_content(def: &LayerDef, content: &[u8]) -> Result<Vec<Triple
             Error::InvalidArgument { detail, .. } => invalid(detail),
             other => invalid(other.to_string()),
         })?;
+        // What JSON-LD holds is bounded from its text; Turtle's triples are counted below.
+        ikigai_rdf::check_json_ld_expansion(content, None, max, "content").map_err(too_much)?;
+        ParsedBytes::new(max)
     } else {
         let text = std::str::from_utf8(content).map_err(|e| invalid(format!("not Turtle: {e}")))?;
         rdf::check_turtle_nesting(text, "content").map_err(|message| {
@@ -615,7 +622,8 @@ pub(crate) fn parse_content(def: &LayerDef, content: &[u8]) -> Result<Vec<Triple
                 "{message}: an entry is one subject, and no entry needs more"
             ))
         })?;
-    }
+        ParsedBytes::for_turtle(text, None, max, "content").map_err(too_much)?
+    };
     let format = if json {
         RdfFormat::from_media_type("application/ld+json").expect("a known format")
     } else {
@@ -627,12 +635,59 @@ pub(crate) fn parse_content(def: &LayerDef, content: &[u8]) -> Result<Vec<Triple
         if !quad.graph_name.is_default_graph() {
             return Err(invalid("a named graph: an entry is one graph"));
         }
+        held.add_quad(&quad).map_err(too_much)?;
         triples.push(Triple::new(quad.subject, quad.predicate, quad.object));
     }
     if triples.is_empty() {
         return Err(invalid("an empty graph"));
     }
     Ok(triples)
+}
+
+/// The most bytes a write may come to once parsed, on a layer whose `entry_max` is this: 512
+/// times it, at least 8 MiB and at most 32 MiB.
+///
+/// Every name counts in full wherever a prefix or a term wrote it short, as
+/// [`ikigai_rdf::ParsedBytes`] and [`ikigai_rdf::check_json_ld_expansion`] count. Ordinary
+/// entries at `entry_max` come to less (`tests/parsed_max.rs`). JSON-LD is counted high, so a
+/// large entry of very many short values that is refused in JSON-LD may be written in Turtle.
+///
+/// ```
+/// use ikigai_layers::channel::parsed_max;
+///
+/// assert_eq!(parsed_max(16 << 10), 8 << 20);
+/// assert_eq!(parsed_max(32 << 10), 16 << 20);
+/// assert_eq!(parsed_max(1 << 20), 32 << 20);
+/// ```
+pub fn parsed_max(entry_max: usize) -> usize {
+    entry_max.saturating_mul(512).clamp(8 << 20, 32 << 20)
+}
+
+/// The most bytes an entry or a tuple may come to stored, on a layer whose `entry_max` is this:
+/// 8 times it, and never less than 64 KiB.
+///
+/// `entry_max` counts what a writer sends. The host stores it stamped, with literals escaped (a
+/// body of control characters grows about 6 times) and names it has no prefix for written in
+/// full, and every answer that holds the entry holds that. Only a write is held to this: what a
+/// layer already stores is read whatever its size.
+///
+/// ```
+/// use ikigai_layers::channel::stored_max;
+///
+/// assert_eq!(stored_max(512), 64 << 10);
+/// assert_eq!(stored_max(16 << 10), 128 << 10);
+/// assert_eq!(stored_max(1 << 20), 8 << 20);
+/// ```
+pub fn stored_max(entry_max: usize) -> usize {
+    entry_max.saturating_mul(8).max(64 << 10)
+}
+
+/// A write past [`parsed_max`], as a refusal of its content.
+fn too_much(error: Error) -> Error {
+    match error {
+        Error::OverBudget { detail } => invalid(format!("{detail}. Nothing was written")),
+        other => invalid(other.to_string()),
+    }
 }
 
 /// The deepest JSON-LD a write may nest (objects and arrays together, the `@context`

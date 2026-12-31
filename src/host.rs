@@ -280,6 +280,8 @@ pub struct Host {
     join: Option<Join>,
     /// Every lobby's rate of says.
     lobby_rate: LobbyRate,
+    /// The one write at a time ([`Host::turn`]).
+    turn: tokio::sync::Mutex<()>,
     /// Held, never read: the state directory's lock lives exactly as long as the host.
     _lock: File,
 }
@@ -453,6 +455,7 @@ impl Host {
                 onboard,
                 join,
                 lobby_rate: LobbyRate::default(),
+                turn: tokio::sync::Mutex::new(()),
                 _lock: lock,
             }
         });
@@ -756,6 +759,20 @@ impl Host {
             join.gate(&fp, principal, now)?;
         }
         Ok(true)
+    }
+
+    /// This host's one write at a time, held by `say` and `out` on any layer from before their
+    /// content is parsed until the entry is stored and what was parsed is dropped: so what
+    /// writes hold in memory together is what one may hold, however many arrive at once.
+    ///
+    /// - Waiting is an await, in the order writes asked, and never a blocked thread. A request
+    ///   abandoned while it waits, or while it holds the turn, gives it up.
+    /// - It is taken BEFORE a layer's `write` lock, and no holder of that lock asks for it: a
+    ///   take, a settle and a sweep take only their layer's. Nothing a write issues while it
+    ///   holds the turn is itself a write that takes it (it reads the entries it names).
+    /// - No read asks for it.
+    pub(crate) async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.turn.lock().await
     }
 
     pub(crate) fn lobby_rate(&self) -> &LobbyRate {
