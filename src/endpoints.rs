@@ -1506,7 +1506,8 @@ impl LayerEndpoint {
         // again under the write lock, where the answer is authoritative.
         if let Some(key) = &key {
             if let Some(answer) = self.replayed(inv, &author, key)? {
-                return Ok(answer);
+                inv.nothing_written();
+                return answer;
             }
         }
         if self.def().lobby {
@@ -1593,7 +1594,11 @@ impl LayerEndpoint {
         // `RetryAfter` for a repeat in flight would otherwise stand for.
         if let Some(key) = &key {
             if let Some(answer) = self.replayed(inv, &author, key)? {
-                return Ok(answer);
+                // An enrollment lobby already counted this invocation in its rate limit.
+                if !self.def().lobby {
+                    inv.nothing_written();
+                }
+                return answer;
             }
         }
         let seq = self.settle_feed()?;
@@ -1673,12 +1678,14 @@ impl LayerEndpoint {
     /// answer, byte for byte, when the token's record is live and was made for this same
     /// request (its fingerprint without the token); a refusal naming the token when it was
     /// made for another; `None` when there is no live record, and the say is a new one.
+    /// The outer error is a lookup failure; the inner result is a recorded answer or a key
+    /// conflict. The caller knows whether it has already counted a lobby request.
     fn replayed(
         &self,
         inv: &Invocation<'_>,
         author: &str,
         key: &IdempotencyKey,
-    ) -> Result<Option<Representation>> {
+    ) -> Result<Option<Result<Representation>>> {
         let now = self.now(inv)?;
         let channel = self.state.channel().read().expect("channel lock");
         let Some(record) = channel
@@ -1688,16 +1695,16 @@ impl LayerEndpoint {
             return Ok(None);
         };
         if !record.matches(inv.request.fingerprint_without(IDEMPOTENCY_KEY_ARG)) {
-            return Err(key.mismatch(IDEMPOTENCY_KEY_ARG));
+            return Ok(Some(Err(key.mismatch(IDEMPOTENCY_KEY_ARG))));
         }
-        match record.representation() {
-            Some(answer) => Ok(Some(answer)),
+        Ok(Some(match record.representation() {
+            Some(answer) => Ok(answer),
             // Only a success is recorded for a say, so a recorded failure is answered as
             // the failure it was.
             None => Err(record
                 .error()
                 .unwrap_or_else(|| key.mismatch(IDEMPOTENCY_KEY_ARG))),
-        }
+        }))
     }
 
     /// A request on the join lobby (ledger #3290): the deny list, the persisted rate, the
