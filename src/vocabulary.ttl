@@ -39,7 +39,7 @@ layers:continueBefore a rdf:Property ;
     rdfs:comment "On a newest-first entries answer (order=desc) that the host's byte budget ended before its count: the sequence number of the oldest whole entry it holds, so the reader continues with before= this number. Its subject is the resource that was read. An answer without it was not cut by the budget." ;
     rdfs:range xsd:integer .
 
-layers:byteSize a rdf:Property ;
-    rdfs:label "Byte size" ;
+layers:entryBytes a rdf:Property ;
+    rdfs:label "Entry bytes" ;
     rdfs:comment "On an entries answer without bodies (omit=body): the size in bytes of the entry as the host stores it and answers it as Turtle, so a reader can judge a read of the whole entry before making it." ;
     rdfs:range xsd:integer .

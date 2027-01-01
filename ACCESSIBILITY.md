@@ -56,12 +56,15 @@ presentation has not been evaluated here.
 - **Newest first and bodyless lists** (`src/endpoints.rs`, ledger #4741): with `order=desc`
   the truncation note ends ``Continue with before=37.`` and the cursor is the
   `layers:continueBefore` triple (JSON-LD `continueBefore`). `omit=body` answers each entry's
-  metadata and `layers:byteSize` (JSON-LD `byteSize`) in the same Turtle and JSON-LD faces.
+  metadata and `layers:entryBytes` (JSON-LD `entryBytes`) in the same Turtle and JSON-LD faces.
   Refusals, each `invalid-argument` naming the argument: ``before= pages newest first: give it
   with order=desc, or page forward with after=``; ``order=desc and after= are both given:
   order=desc answers the newest entries first, before= a sequence number with limit=; after=
   reads in feed order; give one or the other`` (the same naming `last=`); ``0 is outside
-  1..=1000; page with before=``; ``` `sideways` is not one of asc, desc ```; and, on Atom,
+  1..=1000; page with before=``; on `before=0`, ``0 is below every ik:seq, the first of which
+  is 1: give before= a sequence number of 1 or more, or leave it out to start from the
+  newest``, so an empty page never reads as an empty layer; ``` `sideways` is not one of asc,
+  desc ```; and, on Atom,
   ``application/atom+xml answers in feed order with each entry whole; order=desc and omit=body
   are for the graph faces, text/turtle and application/ld+json``.
 - **Nesting refusals** (`src/channel.rs`, ledger #5512): `say` and `out` refuse, as
@@ -335,4 +338,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-la
 | 2026-12-22 | Enrollment and public join rate refusals give the wait in milliseconds. HTTP doors also give whole seconds in `Retry-After`. |
 | 2026-12-22 | RSS feed face: escaped body text, author opt-in, and the newest 100 entries. |
 | 2026-12-31 | The refusals of a write that comes to more than the layer allows once parsed or once stored; each violation in a shapes refusal is cut to 500 characters. |
-| 2027-01-01 | Entries newest first (`order=desc`, `before=`) and without bodies (`omit=body`): the `before=` truncation note and cursor, `byteSize`, and the refusals of `before=`, `order=` and `omit=` where they mean nothing. |
+| 2027-01-01 | Entries newest first (`order=desc`, `before=`) and without bodies (`omit=body`): the `before=` truncation note and cursor, `entryBytes`, and the refusals of `before=` (and of `before=0`), `order=` and `omit=` where they mean nothing. |

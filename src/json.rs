@@ -71,9 +71,9 @@ use crate::rdf;
 /// assert_eq!(
 ///     names,
 ///     [
-///         "Activity", "associatedWith", "attempt", "attributedTo", "byteSize", "continueAfter",
-///         "continueBefore", "created", "endedAt", "leaseResult", "leaseState", "leaseUntil",
-///         "seq", "used"
+///         "Activity", "associatedWith", "attempt", "attributedTo", "continueAfter",
+///         "continueBefore", "created", "endedAt", "entryBytes", "leaseResult", "leaseState",
+///         "leaseUntil", "seq", "used"
 ///     ]
 /// );
 /// assert_eq!(terms["seq"]["@id"], "https://ikigai-rs.dev/ns#seq");
@@ -84,11 +84,11 @@ pub const STAMP_CONTEXT: &str = r#"{ "@context": {
   "associatedWith": { "@id": "http://www.w3.org/ns/prov#wasAssociatedWith", "@type": "@id" },
   "attempt": { "@id": "https://ikigai-rs.dev/ns/layers#attempt", "@type": "http://www.w3.org/2001/XMLSchema#integer" },
   "attributedTo": { "@id": "http://www.w3.org/ns/prov#wasAttributedTo", "@type": "@id" },
-  "byteSize": { "@id": "https://ikigai-rs.dev/ns/layers#byteSize", "@type": "http://www.w3.org/2001/XMLSchema#integer" },
   "continueAfter": { "@id": "https://ikigai-rs.dev/ns/layers#continueAfter", "@type": "http://www.w3.org/2001/XMLSchema#integer" },
   "continueBefore": { "@id": "https://ikigai-rs.dev/ns/layers#continueBefore", "@type": "http://www.w3.org/2001/XMLSchema#integer" },
   "created": { "@id": "http://purl.org/dc/terms/created", "@type": "http://www.w3.org/2001/XMLSchema#dateTime" },
   "endedAt": { "@id": "http://www.w3.org/ns/prov#endedAtTime", "@type": "http://www.w3.org/2001/XMLSchema#dateTime" },
+  "entryBytes": { "@id": "https://ikigai-rs.dev/ns/layers#entryBytes", "@type": "http://www.w3.org/2001/XMLSchema#integer" },
   "leaseResult": { "@id": "https://ikigai-rs.dev/ns/layers#leaseResult", "@type": "@id" },
   "leaseState": "https://ikigai-rs.dev/ns/layers#leaseState",
   "leaseUntil": { "@id": "https://ikigai-rs.dev/ns/layers#leaseUntil", "@type": "http://www.w3.org/2001/XMLSchema#dateTime" },

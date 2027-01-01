@@ -17,7 +17,7 @@ const METADATA: &str = "urn:layer:talk:entry-metadata";
 const GRAPH: &str = "urn:layer:talk:graph:bobby";
 const CONTINUE_AFTER: &str = "https://ikigai-rs.dev/ns/layers#continueAfter";
 const CONTINUE_BEFORE: &str = "https://ikigai-rs.dev/ns/layers#continueBefore";
-const BYTE_SIZE: &str = "https://ikigai-rs.dev/ns/layers#byteSize";
+const ENTRY_BYTES: &str = "https://ikigai-rs.dev/ns/layers#entryBytes";
 
 fn author() -> String {
     participant("bobby")
@@ -180,6 +180,25 @@ fn order_before_and_omit_are_refused_where_they_mean_nothing() {
     );
 }
 
+/// `before=0` would answer an empty page, which reads as "the layer is empty": it is refused,
+/// naming the argument, as `limit=0` is.
+#[test]
+fn before_zero_is_refused_naming_it() {
+    let f = fixture();
+    say_many(&f, 2);
+    let (name, detail) = refused(read(&f, ENTRIES, &[("order", "desc"), ("before", "0")]));
+    assert_eq!(name, "before");
+    assert_eq!(
+        detail,
+        "0 is below every ik:seq, the first of which is 1: give before= a sequence number \
+         of 1 or more, or leave it out to start from the newest"
+    );
+    let (name, _) = refused(meta_read(&f, &[("order", "desc"), ("before", "0")]));
+    assert_eq!(name, "before");
+    let (name, _) = refused(read(&f, GRAPH, &[("order", "desc"), ("before", "0")]));
+    assert_eq!(name, "before");
+}
+
 #[test]
 fn omit_body_answers_the_metadata_and_no_body_text() {
     let f = fixture();
@@ -201,7 +220,7 @@ fn omit_body_answers_the_metadata_and_no_body_text() {
             "http://www.w3.org/ns/prov#wasAttributedTo".to_string(),
             "http://purl.org/dc/terms/created".to_string(),
             "http://www.w3.org/1999/02/22-rdf-syntax-ns#type".to_string(),
-            BYTE_SIZE.to_string(),
+            ENTRY_BYTES.to_string(),
         ] {
             assert!(
                 predicates.contains(&wanted.as_str()),
@@ -212,7 +231,7 @@ fn omit_body_answers_the_metadata_and_no_body_text() {
         let whole = read(&f, iri, &[]).unwrap();
         let size = about
             .iter()
-            .find(|t| t.predicate.as_str() == BYTE_SIZE)
+            .find(|t| t.predicate.as_str() == ENTRY_BYTES)
             .map(|t| match &t.object {
                 oxrdf::Term::Literal(l) => l.value().parse::<usize>().unwrap(),
                 other => panic!("{other}"),
@@ -241,7 +260,7 @@ fn omit_body_answers_the_metadata_and_no_body_text() {
     )
     .unwrap();
     assert!(!ld.contains("xxxx"), "{ld}");
-    assert!(ld.contains("byteSize"), "{ld}");
+    assert!(ld.contains("\"entryBytes\""), "{ld}");
 }
 
 #[test]
@@ -371,4 +390,163 @@ fn the_budget_ends_a_newest_first_page_with_a_before_cursor() {
     // Without bodies the whole layer fits.
     let listed = read(&f, ENTRIES, &[("order", "desc"), ("omit", "body")]).unwrap();
     assert_eq!(seqs(&listed), [4, 3, 2, 1]);
+}
+
+/// The talk layer's message shape with an optional `dcterms:title`, so an entry can carry one.
+fn with_titles(f: &mut Fixture) {
+    f.config.write(
+        "layers/msg.shapes.ttl",
+        &SHAPES.replacen(
+            "sh:property [ sh:path ik:body ;",
+            "sh:property [ sh:path dcterms:title ; sh:maxCount 1 ; sh:datatype xsd:string ] ,\n              [ sh:path ik:body ;",
+            1,
+        ),
+    );
+    f.reopen();
+}
+
+fn objects_of(turtle: &str, subject: &str, predicate: &str) -> Vec<String> {
+    triples(turtle)
+        .iter()
+        .filter(|t| t.subject.to_string() == format!("<{subject}>"))
+        .filter(|t| t.predicate.as_str() == predicate)
+        .map(|t| match &t.object {
+            oxrdf::Term::Literal(l) => l.value().to_string(),
+            oxrdf::Term::NamedNode(n) => n.as_str().to_string(),
+            other => panic!("{other}"),
+        })
+        .collect()
+}
+
+/// A title, a reply link and a supersede link are each in the `omit=body` answer, in
+/// Turtle and in JSON-LD, with no body text.
+#[test]
+fn omit_body_keeps_the_title_and_the_reply_and_supersede_links() {
+    let mut f = fixture();
+    with_titles(&mut f);
+    let titled = say(
+        &f.kernel,
+        "talk",
+        &author(),
+        &format!(
+            "@prefix ik: <{IK}> .\n@prefix dcterms: <http://purl.org/dc/terms/> .\n\
+             <urn:layer:new> a ik:Message ; dcterms:title \"Plan A\" ; ik:body \"secret one\" .\n"
+        ),
+    )
+    .unwrap();
+    let reply = say(
+        &f.kernel,
+        "talk",
+        &author(),
+        &format!(
+            "@prefix ik: <{IK}> .\n<urn:layer:new> a ik:Message ; ik:inReplyTo <{titled}> ; \
+             ik:body \"secret two\" .\n"
+        ),
+    )
+    .unwrap();
+    let correction = say(
+        &f.kernel,
+        "talk",
+        &author(),
+        &format!(
+            "@prefix ik: <{IK}> .\n<urn:layer:new> a ik:Message ; ik:supersedes <{reply}> ; \
+             ik:body \"secret three\" .\n"
+        ),
+    )
+    .unwrap();
+    let listed = read(&f, ENTRIES, &[("omit", "body")]).unwrap();
+    assert!(!listed.contains("secret"), "{listed}");
+    assert_eq!(
+        objects_of(&listed, &titled, "http://purl.org/dc/terms/title"),
+        ["Plan A"],
+        "{listed}"
+    );
+    assert_eq!(
+        objects_of(&listed, &reply, &format!("{IK}inReplyTo")),
+        std::slice::from_ref(&titled),
+        "{listed}"
+    );
+    assert_eq!(
+        objects_of(&listed, &correction, &format!("{IK}supersedes")),
+        std::slice::from_ref(&reply),
+        "{listed}"
+    );
+    // Newest first, the same.
+    let newest = read(&f, ENTRIES, &[("omit", "body"), ("order", "desc")]).unwrap();
+    assert_eq!(seqs(&newest), [3, 2, 1]);
+    assert_eq!(triples(&newest).len(), triples(&listed).len(), "{newest}");
+    // And as JSON-LD.
+    let ld = read(
+        &f,
+        ENTRIES,
+        &[("omit", "body"), ("as", "application/ld+json")],
+    )
+    .unwrap();
+    assert!(!ld.contains("secret"), "{ld}");
+    // The talk context names no title, so its JSON-LD face prunes it, as for the whole entry;
+    // the feed layer's context does (tests/feed_layers.rs).
+    assert!(ld.contains(&format!("\"inReplyTo\":\"{titled}\"")), "{ld}");
+    assert!(ld.contains(&format!("\"supersedes\":\"{reply}\"")), "{ld}");
+}
+
+/// The `omit=body` Turtle writes its prefixes once for the whole answer, not once per entry.
+#[test]
+fn omit_body_turtle_writes_each_prefix_once() {
+    let f = fixture();
+    say_many(&f, 5);
+    let listed = read(&f, ENTRIES, &[("omit", "body")]).unwrap();
+    assert_eq!(seqs(&listed), [1, 2, 3, 4, 5]);
+    let headers: Vec<&str> = listed
+        .lines()
+        .filter(|l| l.starts_with("@prefix"))
+        .collect();
+    let mut distinct = headers.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(headers.len(), distinct.len(), "{listed}");
+}
+
+/// A layer context that already defines `byteSize` (as layers carrying files do) keeps its
+/// own meaning for it, and the `omit=body` answer's size is still there, as `entryBytes`.
+#[test]
+fn a_layer_term_byte_size_keeps_its_meaning_and_entry_bytes_is_answered() {
+    let mut f = fixture();
+    f.config.write(
+        "layers/msg.context.jsonld",
+        &CONTEXT.replacen(
+            "\"body\": \"ik:body\",",
+            "\"body\": \"ik:body\",\n  \"byteSize\": { \"@id\": \"ik:byteSize\", \"@type\": \"xsd:integer\" },",
+            1,
+        ),
+    );
+    f.reopen();
+    let said = say_many(&f, 2);
+    let ld = read(
+        &f,
+        ENTRIES,
+        &[("omit", "body"), ("as", "application/ld+json")],
+    )
+    .unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&ld).unwrap();
+    assert_eq!(doc["@context"]["byteSize"]["@id"], "ik:byteSize", "{ld}");
+    let nodes = doc["@graph"].as_array().expect("a @graph");
+    assert_eq!(nodes.len(), 2, "{ld}");
+    for (node, iri) in nodes.iter().zip(&said) {
+        assert_eq!(node["@id"], iri.as_str(), "{ld}");
+        let whole = read(&f, iri, &[]).unwrap();
+        let size = match &node["entryBytes"] {
+            serde_json::Value::String(s) => s.parse::<usize>().unwrap(),
+            serde_json::Value::Number(n) => n.as_u64().unwrap() as usize,
+            other => panic!("no entryBytes: {other} in {ld}"),
+        };
+        assert_eq!(size, whole.len(), "{ld}");
+        assert!(node.get("byteSize").is_none(), "{ld}");
+    }
+    // Turtle says the same, under the host's term.
+    let listed = read(&f, ENTRIES, &[("omit", "body")]).unwrap();
+    assert_eq!(
+        objects_of(&listed, &said[0], ENTRY_BYTES).len(),
+        1,
+        "{listed}"
+    );
 }

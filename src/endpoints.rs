@@ -489,6 +489,17 @@ fn page_of(inv: &Invocation<'_>) -> Result<Window> {
                     });
                 }
             }
+            if before == Some(0) {
+                // Nothing is below the first ik:seq: an empty page would read as "the layer
+                // is empty", so it is refused, as limit=0 is.
+                return Err(Error::InvalidArgument {
+                    name: "before".into(),
+                    detail: "0 is below every ik:seq, the first of which is 1: give before= a \
+                             sequence number of 1 or more, or leave it out to start from the \
+                             newest"
+                        .into(),
+                });
+            }
             let limit = optional_u64(inv, "limit")?.unwrap_or(DEFAULT_LIMIT);
             if limit == 0 || limit > MAX_LIMIT {
                 return Err(Error::InvalidArgument {
@@ -584,12 +595,26 @@ fn fit<T>(
 /// comment, then the same as a triple about the resource read, for a program.
 fn continue_note(target: &str, budget: usize, window: Window, at: u64) -> String {
     format!(
-        "# Truncated: the next entry would pass this host's entries budget of {budget} bytes. \
-         Continue with {}={at}.\n<{target}> <{}> \"{at}\"^^<{}> .\n",
-        window.cursor(),
+        "{}<{target}> <{}> \"{at}\"^^<{}> .\n",
+        truncation_comment(budget, window, at),
         window.cursor_predicate(),
         rdf::XSD_INTEGER
     )
+}
+
+/// The Turtle comment line of [`continue_note`], alone, for an answer written from triples.
+fn truncation_comment(budget: usize, window: Window, at: u64) -> String {
+    format!(
+        "# Truncated: the next entry would pass this host's entries budget of {budget} bytes. \
+         Continue with {}={at}.\n",
+        window.cursor()
+    )
+}
+
+/// `triples`' size as N-Triples, one line each: what a metadata answer's budget counts, no
+/// shorter for the prefixes the whole answer shares.
+fn n_triples_len(triples: &[Triple]) -> usize {
+    triples.iter().map(|t| t.to_string().len() + 3).sum()
 }
 
 /// `omit=body`, checked: an entries answer without the entries' bodies (ledger #4741).
@@ -607,7 +632,7 @@ fn omit_body(inv: &Invocation<'_>) -> Result<bool> {
 /// An entry's metadata as triples about its IRI: `ik:seq`, `prov:wasAttributedTo`,
 /// `dcterms:created` and `ik:inReplyTo`. With its `stored` Turtle (the `omit=body` answer,
 /// ledger #4741) also its `rdf:type`s, `ik:supersedes`, its `dcterms:title` when it has one,
-/// and `layers:byteSize`, the stored Turtle's length: everything but the body.
+/// and `layers:entryBytes`, the stored Turtle's length: everything but the body.
 fn entry_metadata_triples(entry: &channel::EntryMeta, stored: Option<&str>) -> Result<Vec<Triple>> {
     let subject = node(&entry.iri);
     let integer = node(rdf::XSD_INTEGER);
@@ -661,7 +686,7 @@ fn entry_metadata_triples(entry: &channel::EntryMeta, stored: Option<&str>) -> R
     );
     triples.push(Triple::new(
         subject,
-        node(&rdf::layers_byte_size()),
+        node(&rdf::layers_entry_bytes()),
         Literal::new_typed_literal(stored.len().to_string(), integer),
     ));
     Ok(triples)
@@ -696,7 +721,7 @@ fn omit_spec() -> ArgSpec {
     ArgSpec::new("omit")
         .summary(
             "body: answer each entry's IRI, ik:seq, author, time, types, title, reply and \
-             supersede links and its layers:byteSize, but not its body; read an entry whole at \
+             supersede links and its layers:entryBytes, but not its body; read an entry whole at \
              its IRI",
         )
         .class(xsd("string"))
@@ -2022,7 +2047,47 @@ impl LayerEndpoint {
     ) -> Result<Representation> {
         let as_ld = face(inv, &GRAPH_FACES)? == JSON_LD;
         let window = self.page(inv)?;
-        let bodyless = omit_body(inv)?;
+        if omit_body(inv)? {
+            return self.entries_without_bodies(inv, window, as_ld, keep).await;
+        }
+        let budget = self.host().entries_budget().unwrap_or(usize::MAX);
+        let fitted = {
+            let channel = self.state.channel().read().expect("channel lock");
+            let page = window.select(channel.entries().iter().filter(|m| keep(m)));
+            fit(
+                self.layer(),
+                window.cursor(),
+                &page,
+                budget,
+                |meta| channel.turtle(meta).map_err(Error::Endpoint),
+                String::len,
+            )?
+        };
+        let mut text = match fitted.continue_after {
+            Some(at) => continue_note(inv.request.target.as_str(), budget, window, at),
+            None => String::new(),
+        };
+        for (_, entry) in &fitted.kept {
+            text.push_str(entry);
+        }
+        Ok(self
+            .graph_face(text, as_ld)
+            .await?
+            .cacheable()
+            .depends_on(self.say_thread())
+            .depends_on(self.changed_thread()))
+    }
+
+    /// `omit=body` (ledger #4741): each kept entry's metadata triples, collected and written
+    /// once, as [`Self::entry_metadata`] writes its own, so the prefixes are not repeated per
+    /// entry; the budget counts each entry's triples as N-Triples, as there.
+    async fn entries_without_bodies(
+        &self,
+        inv: &Invocation<'_>,
+        window: Window,
+        as_ld: bool,
+        keep: impl Fn(&channel::EntryMeta) -> bool,
+    ) -> Result<Representation> {
         let budget = self.host().entries_budget().unwrap_or(usize::MAX);
         let fitted = {
             let channel = self.state.channel().read().expect("channel lock");
@@ -2034,21 +2099,26 @@ impl LayerEndpoint {
                 budget,
                 |meta| {
                     let stored = channel.turtle(meta).map_err(Error::Endpoint)?;
-                    if !bodyless {
-                        return Ok(stored);
-                    }
                     let triples = entry_metadata_triples(meta, Some(&stored))?;
-                    Ok(rdf::to_turtle(&triples))
+                    Ok((n_triples_len(&triples), triples))
                 },
-                String::len,
+                |(size, _)| *size,
             )?
         };
-        let mut text = match fitted.continue_after {
-            Some(at) => continue_note(inv.request.target.as_str(), budget, window, at),
-            None => String::new(),
-        };
-        for (_, entry) in &fitted.kept {
-            text.push_str(entry);
+        let mut triples: Vec<Triple> = Vec::new();
+        if let Some(at) = fitted.continue_after {
+            triples.push(Triple::new(
+                node(inv.request.target.as_str()),
+                node(&window.cursor_predicate()),
+                Literal::new_typed_literal(at.to_string(), node(rdf::XSD_INTEGER)),
+            ));
+        }
+        for (_, (_, entry)) in fitted.kept {
+            triples.extend(entry);
+        }
+        let mut text = rdf::to_turtle(&triples);
+        if let Some(at) = fitted.continue_after {
+            text.insert_str(0, &truncation_comment(budget, window, at));
         }
         Ok(self
             .graph_face(text, as_ld)
@@ -2078,11 +2148,7 @@ impl LayerEndpoint {
         let integer = node(rdf::XSD_INTEGER);
         let metadata = |entry: &channel::EntryMeta| {
             let triples = entry_metadata_triples(entry, None)?;
-            // As N-Triples, one line each: no shorter for the prefixes the whole answer shares.
-            let size = triples
-                .iter()
-                .map(|t| t.to_string().len() + 3)
-                .sum::<usize>();
+            let size = n_triples_len(&triples);
             Ok((triples, size))
         };
         let fitted = {
@@ -2114,14 +2180,7 @@ impl LayerEndpoint {
         } else {
             let mut text = rdf::to_turtle(&triples);
             if let Some(after) = fitted.continue_after {
-                text.insert_str(
-                    0,
-                    &format!(
-                        "# Truncated: the next entry would pass this host's entries budget of \
-                         {budget} bytes. Continue with {}={after}.\n",
-                        window.cursor()
-                    ),
-                );
+                text.insert_str(0, &truncation_comment(budget, window, after));
             }
             turtle(text)
         };

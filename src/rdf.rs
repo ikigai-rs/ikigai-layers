@@ -82,10 +82,11 @@ pub fn layers_continue_before() -> String {
     format!("{LAYERS}continueBefore")
 }
 
-/// `layers:byteSize`: on a bodyless entries answer (`omit=body`), the size in bytes of the
-/// entry as the host stores and serves it (ledger #4741).
-pub fn layers_byte_size() -> String {
-    format!("{LAYERS}byteSize")
+/// `layers:entryBytes`: on a bodyless entries answer (`omit=body`), the size in bytes of the
+/// entry as the host stores and serves it (ledger #4741). Not `byteSize`: a layer that carries
+/// files commonly defines that term for a file's size, and a layer's own term wins.
+pub fn layers_entry_bytes() -> String {
+    format!("{LAYERS}entryBytes")
 }
 
 /// `dcterms:title`.

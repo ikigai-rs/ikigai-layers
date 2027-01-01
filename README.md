@@ -47,9 +47,9 @@ Layers are inspired by Daniel Suarez's novel *Daemon*
 | `urn:layer:{layer}:context` | Source | the egress context (JSON-LD, no `@vocab`) | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:say` | Sink | append one entry; answers its IRI | `urn:cap:layer:say:{layer}` |
 | `urn:layer:{layer}:entries` | Source | entries `after=` a sequence or the `last=` few, newest first with `order=desc` and `before=`, without bodies with `omit=body`, `from=` a participant, `type=` a class ([Reading the newest entries](#reading-the-newest-entries-and-the-byte-budget), [Newest first, and without bodies](#newest-first-and-without-bodies)) | `urn:cap:layer:read:{layer}` |
-| `urn:layer:{layer}:entry-metadata` | Source | entry IRIs, sequence numbers, authors, creation times and reply links, `after=` a sequence or the `last=` few | `urn:cap:layer:read-metadata:{layer}` |
+| `urn:layer:{layer}:entry-metadata` | Source | entry IRIs, sequence numbers, authors, creation times and reply links, `after=` a sequence or the `last=` few, newest first with `order=desc` and `before=` ([Newest first, and without bodies](#newest-first-and-without-bodies)) | `urn:cap:layer:read-metadata:{layer}` |
 | `urn:layer:{layer}:entry:{id}` | Source | one entry (never changes) | `urn:cap:layer:read:{layer}` |
-| `urn:layer:{layer}:graph:{slug}` | Source | one author's entries, `after=` a sequence or the `last=` few | `urn:cap:layer:read:{layer}` |
+| `urn:layer:{layer}:graph:{slug}` | Source | one author's entries, `after=` a sequence or the `last=` few, newest first with `order=desc` and `before=`, without bodies with `omit=body` ([Newest first, and without bodies](#newest-first-and-without-bodies)) | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:latest` | Source | the newest entry `about=` an IRI that nothing supersedes | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:tuples` | Sink | `out`: drop one tuple; answers its subject | `urn:cap:layer:out:{layer}` |
 | `urn:layer:{layer}:tuples` | Source | `rd`: the pending tuples (or one, or, where the layer sets `match = true`, those a `match=` ASK holds for); `state=taken`: the receipts | `urn:cap:layer:read:{layer}` |
@@ -162,7 +162,8 @@ The newest sequence number, without any bodies, is `entry-metadata last=1` (unde
 `read-metadata`), or `entries order=desc limit=1 omit=body` (under `read`; see below);
 `entries last=1` answers the newest entry itself. No separate head resource is needed, and
 there is none: the head is the first `ik:seq` of either answer, and it moves on every `say`.
-The host does not answer an entry count; a reader that wants one pages the metadata.
+Nothing in a channel is ever deleted and `ik:seq` counts from 1 with no gaps, so the newest
+`ik:seq` of a channel is also its entry count; there is no separate count.
 
 ### Newest first, and without bodies
 
@@ -171,11 +172,12 @@ Since 0.14.5 (ledger #4741), `entries`, `entry-metadata` and `graph:{slug}` take
 back with `before=`, the last (oldest) `ik:seq` received: `before=N` answers the entries
 below N, newest first. `order=asc`, the default, is feed order as before, so an `after=`
 cursor a reader already holds reads exactly what it read. `before=` without `order=desc`,
-and `order=desc` with `after=` or `last=`, are refused as `invalid-argument`.
+`order=desc` with `after=` or `last=`, and `before=0` (nothing is below the first `ik:seq`),
+are refused as `invalid-argument`.
 
 `entries` and `graph:{slug}` also take `omit=body`: each entry's IRI, `ik:seq`, author
 (`prov:wasAttributedTo`), time (`dcterms:created`), `rdf:type`s, `dcterms:title` when it has
-one, `ik:inReplyTo` and `ik:supersedes` links, and `layers:byteSize`, the size in bytes of the
+one, `ik:inReplyTo` and `ik:supersedes` links, and `layers:entryBytes`, the size in bytes of the
 whole entry as its own IRI answers it, but none of the entry's other triples. It is a read of
 the layer like any other and needs `urn:cap:layer:read:{layer}`, the same capability as the
 entries themselves. List first, then read the entries you choose at their IRIs
