@@ -1,6 +1,6 @@
 [package]
 name = "ikigai-layers"
-version = "0.14.3"
+version = "0.14.4"
 edition = "2021"
 # The toolchain the shared CI's msrv job builds and tests on: the line the ecosystem's other
 # declared crates (ikigai-script, ikigai-log, ikigai-cms-web) hold. Nothing here needs more
@@ -51,6 +51,7 @@ host = [
     "dep:rustix",
     "dep:serde",
     "dep:sha2",
+    "dep:tokio",
     "dep:toml",
 ]
 
@@ -77,12 +78,14 @@ required-features = ["host"]
 # Clients that retry only on 503 need to wait and retry on 429 too.
 # ⚠ `"0.5.7"` is `<0.6.0`.
 ikigai-core = "0.5.7"
-# Shared triple-term nesting guard. Also used by participants, so its default feature stays off:
+# Shared guards on a write before it is parsed: triple-term and JSON nesting, and what it holds
+# once parsed. Also used by participants, so its default feature stays off:
 # `transrept` links ikigai-jsonld since 0.7.1, and the guard needs none of it.
 # 0.6.0 is the release on core 0.4 (the linkeddata workspace's).
 # 0.7.0 is the release on core 0.5 (the cascade, ledger #4656).
-# ⚠ `"0.7.0"` is `<0.8.0`.
-ikigai-rdf = { version = "0.7.2", default-features = false }
+# **0.7.3 is the floor**: the first with `ParsedBytes` and `check_json_ld_expansion`.
+# ⚠ `"0.7.3"` is `<0.8.0`.
+ikigai-rdf = { version = "0.7.3", default-features = false }
 # The space a tuplespace layer fronts: intray's `urn:space:{name}` endpoint, linked and
 # invoked privately under the host's own `urn:cap:space:*` (core gives an endpoint no way to
 # issue above its caller's capability, so the space is a value the host owns, never a name it
@@ -119,6 +122,10 @@ async-trait = "0.1"
 # `futures::lock::Mutex` serializes a layer's writes ACROSS the validation sub-request (an
 # await), and `select` joins a feed's notifier with its timer.
 futures = "0.3"
+# `tokio::sync::Mutex` is the host's one write at a time (`Host::turn`): it serves waiters in the
+# order they asked, which `futures::lock::Mutex` does not promise. `sync` alone: no runtime, no
+# timer and no I/O. ⚠ `"1"` is `>=1, <2`.
+tokio = { version = "1", default-features = false, features = ["sync"], optional = true }
 # A gateway reply carries a representation's bytes as `xsd:base64Binary` (`gateway`), so any
 # participant, one that is not ikigai included, reads them with a standard decoder. 0.22.1 is the line the
 # lock already held through the RDF stack. ⚠ `"0.22.1"` is `<0.23.0`.

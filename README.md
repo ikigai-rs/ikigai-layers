@@ -130,9 +130,9 @@ does not cover escaping. The host stores a literal's newlines, quotes and contro
 escaped (`\n`, `\"`, `\u0001`), which can grow an entry several times over (a body of control
 characters about six times), and it writes full IRIs in place of a writer's own prefixes. So
 with a budget set, `say` refuses an entry whose stored form would pass it, as
-`invalid-argument` on `content`, naming both sizes and those causes. Every entry the host
-accepts fits in one answer. (An entry stored before the budget was set, or under an older, larger
-`entry_max`, can still be over it; see below.)
+`invalid-argument` on `content`, naming both sizes and those causes, and so does `out`. Every
+entry the host accepts fits in one answer. (An entry stored before the budget was set, or under an
+older, larger `entry_max`, can still be over it; see below.)
 
 The budget counts each entry's own Turtle document (for `entry-metadata`, each entry's
 triples as N-Triples), whatever face is asked for. An answer holds whole entries only. When
@@ -779,7 +779,28 @@ urn:layer:talk:entry:01m4hhr0z80000000000001
 
 Turtle or JSON-LD, about `<urn:layer:new>` (or one blank node); JSON-LD or Turtle nested more
 than 64 levels deep, and JSON-LD whose context has terms that lead to one another more than 64
-deep, are refused before they are parsed. What is stored:
+deep, are refused before they are parsed. So is a write that comes to more than 512 times the
+layer's `entry_max` once parsed, every name counted in full (at least 8 MiB and at most 32 MiB):
+shorten the IRIs its prefixes or terms stand for, or send smaller entries. JSON-LD is counted from
+its text and counted high, which matters in two cases. A `@context` of its own that a term or a
+type has counts again for each value it applies to, about 2 to 3 KiB for each of its terms, so one
+of 12 terms reaches 8 MiB at about 200 values: define those terms in the entry's own `@context`
+instead. And on a layer with a large `entry_max`, 512 KiB, JSON-LD of many short values is refused
+from about 115 KB, depending on its context (short tags from about 130 KB when a term has a
+language map, readings such as `12.34` from about 190 KB, numbers of one digit from about 65 KB).
+Or send either as Turtle, which is counted as it is read, or as several entries.
+
+A write is also refused when it would be STORED as more than 8 times the layer's `entry_max`
+(never less than 64 KiB), with or without an entries budget: the host escapes literals and
+writes in full every name it has no prefix for. A body of control characters grows about 6
+times, and ordinary entries about 1 to 4 times. The refusal names both sizes. These maximums hold
+for new writes, by `say` and `out` alike; stored entries are not held to them.
+
+A host admits **one write at a time**, on whichever of its layers, from before its content is
+parsed until it is stored, so the memory writes need is what one needs. Writes are served in the
+order they arrive. Reads, takes and settles do not wait for them.
+
+What is stored:
 
 ```turtle
 <urn:layer:talk:entry:01m4hhr0z80000000000001> a ik:Message ;

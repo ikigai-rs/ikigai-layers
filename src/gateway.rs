@@ -370,10 +370,19 @@ fn is_argument_name(name: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
-/// The triples about `subject` in `text`, by predicate: each value's term.
-fn about(text: &str, subject: &str) -> std::result::Result<BTreeMap<String, Vec<Term>>, String> {
+/// A tuple as a layer's door answered it, which may be another host's: at most
+/// [`rdf::MAX_ANSWER_PARSED`] bytes once parsed.
+fn answered(text: &str) -> std::result::Result<Vec<Triple>, String> {
+    rdf::parse_turtle_within(text, rdf::MAX_ANSWER_PARSED)
+}
+
+/// What `triples` say about `subject`, by predicate: each value's term.
+fn about(
+    triples: Vec<Triple>,
+    subject: &str,
+) -> std::result::Result<BTreeMap<String, Vec<Term>>, String> {
     let mut found: BTreeMap<String, Vec<Term>> = BTreeMap::new();
-    for t in rdf::parse_turtle(text)? {
+    for t in triples {
         if subject_iri(&t.subject) == Some(subject) {
             found
                 .entry(t.predicate.as_str().to_string())
@@ -417,7 +426,7 @@ fn types(found: &BTreeMap<String, Vec<Term>>) -> Vec<String> {
 ///
 /// A description of what is missing or wrong; a tuple the shapes admitted never has one.
 pub fn parse_request(layer: &str, text: &str) -> std::result::Result<Asked, String> {
-    let triples = rdf::parse_turtle(text)?;
+    let triples = answered(text)?;
     let prefix = format!("urn:layer:{layer}:request:");
     let subject = triples
         .iter()
@@ -425,7 +434,7 @@ pub fn parse_request(layer: &str, text: &str) -> std::result::Result<Asked, Stri
         .find(|s| s.starts_with(&prefix))
         .ok_or_else(|| format!("no request of layer `{layer}`"))?
         .to_string();
-    let found = about(text, &subject)?;
+    let found = about(triples, &subject)?;
     if !types(&found).contains(&term("Request")) {
         return Err(format!("<{subject}> is not a gw:Request"));
     }
@@ -620,7 +629,7 @@ pub fn parse_reply(
     text: &str,
 ) -> std::result::Result<Result<Representation>, String> {
     let subject = reply_subject(layer, correlation);
-    let found = about(text, &subject)?;
+    let found = about(answered(text)?, &subject)?;
     if one_literal(&found, &term("correlation")).as_deref() != Some(correlation) {
         return Err(format!(
             "<{subject}> does not carry gw:correlation `{correlation}`"
