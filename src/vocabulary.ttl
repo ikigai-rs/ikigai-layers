@@ -33,3 +33,13 @@ layers:continueAfter a rdf:Property ;
     rdfs:label "Continue after" ;
     rdfs:comment "On an entries answer that the host's byte budget ended before its count: the sequence number of the last whole entry it holds, so the reader continues with after= this number. Its subject is the resource that was read. An answer without it was not cut by the budget." ;
     rdfs:range xsd:integer .
+
+layers:continueBefore a rdf:Property ;
+    rdfs:label "Continue before" ;
+    rdfs:comment "On a newest-first entries answer (order=desc) that the host's byte budget ended before its count: the sequence number of the oldest whole entry it holds, so the reader continues with before= this number. Its subject is the resource that was read. An answer without it was not cut by the budget." ;
+    rdfs:range xsd:integer .
+
+layers:byteSize a rdf:Property ;
+    rdfs:label "Byte size" ;
+    rdfs:comment "On an entries answer without bodies (omit=body): the size in bytes of the entry as the host stores it and answers it as Turtle, so a reader can judge a read of the whole entry before making it." ;
+    rdfs:range xsd:integer .

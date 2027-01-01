@@ -46,7 +46,7 @@ Layers are inspired by Daniel Suarez's novel *Daemon*
 | `urn:layer:{layer}:scheme` | Source | a feed's SKOS concept scheme ([Feeds](#feeds)) | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:context` | Source | the egress context (JSON-LD, no `@vocab`) | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:say` | Sink | append one entry; answers its IRI | `urn:cap:layer:say:{layer}` |
-| `urn:layer:{layer}:entries` | Source | entries `after=` a sequence or the `last=` few, `from=` a participant, `type=` a class ([Reading the newest entries](#reading-the-newest-entries-and-the-byte-budget)) | `urn:cap:layer:read:{layer}` |
+| `urn:layer:{layer}:entries` | Source | entries `after=` a sequence or the `last=` few, newest first with `order=desc` and `before=`, without bodies with `omit=body`, `from=` a participant, `type=` a class ([Reading the newest entries](#reading-the-newest-entries-and-the-byte-budget), [Newest first, and without bodies](#newest-first-and-without-bodies)) | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:entry-metadata` | Source | entry IRIs, sequence numbers, authors, creation times and reply links, `after=` a sequence or the `last=` few | `urn:cap:layer:read-metadata:{layer}` |
 | `urn:layer:{layer}:entry:{id}` | Source | one entry (never changes) | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:graph:{slug}` | Source | one author's entries, `after=` a sequence or the `last=` few | `urn:cap:layer:read:{layer}` |
@@ -159,8 +159,43 @@ entry, its size and the budget. Read that entry alone at its IRI, then continue 
 `after=` its sequence number.
 
 The newest sequence number, without any bodies, is `entry-metadata last=1` (under
-`read-metadata`); `entries last=1` answers the newest entry itself. No separate head
-resource is needed.
+`read-metadata`), or `entries order=desc limit=1 omit=body` (under `read`; see below);
+`entries last=1` answers the newest entry itself. No separate head resource is needed, and
+there is none: the head is the first `ik:seq` of either answer, and it moves on every `say`.
+The host does not answer an entry count; a reader that wants one pages the metadata.
+
+### Newest first, and without bodies
+
+Since 0.14.5 (ledger #4741), `entries`, `entry-metadata` and `graph:{slug}` take
+`order=desc`: the newest entries first, `limit=` of them (default 100, at most 1000). Page
+back with `before=`, the last (oldest) `ik:seq` received: `before=N` answers the entries
+below N, newest first. `order=asc`, the default, is feed order as before, so an `after=`
+cursor a reader already holds reads exactly what it read. `before=` without `order=desc`,
+and `order=desc` with `after=` or `last=`, are refused as `invalid-argument`.
+
+`entries` and `graph:{slug}` also take `omit=body`: each entry's IRI, `ik:seq`, author
+(`prov:wasAttributedTo`), time (`dcterms:created`), `rdf:type`s, `dcterms:title` when it has
+one, `ik:inReplyTo` and `ik:supersedes` links, and `layers:byteSize`, the size in bytes of the
+whole entry as its own IRI answers it, but none of the entry's other triples. It is a read of
+the layer like any other and needs `urn:cap:layer:read:{layer}`, the same capability as the
+entries themselves. List first, then read the entries you choose at their IRIs
+(`urn:layer:{layer}:entry:{id}`).
+
+```text
+source urn:layer:example:entries order=desc limit=3 omit=body
+source urn:layer:example:entries order=desc before=41 limit=3 omit=body
+```
+
+With a byte budget, a newest-first answer the budget ends early says where to continue as
+`before=` instead: the comment line reads `Continue with before=37.`, and the triple is
+`layers:continueBefore` (JSON-LD term `continueBefore`). Under `omit=body` the budget counts
+each entry's metadata, so a bodyless list holds many more entries. Atom answers in feed order
+with each entry whole, so a feed layer's `entries` refuses `as=application/atom+xml` with
+`order=desc` or `omit=body`.
+
+An older host (0.14.4 and before) declares none of `order=`, `before=` or `omit=`, and ignores
+them: it answers in feed order with every body. Check that the endpoint's description
+(`Meta`) declares them before relying on them.
 
 **An older host** (any release without this change: 0.13.0 and before) declares no `last=` and ignores it: it answers from the
 start of the layer, as if `after=0`, and does not refuse it. A client that does not know the

@@ -76,6 +76,21 @@ pub fn layers_continue_after() -> String {
     format!("{LAYERS}continueAfter")
 }
 
+/// `layers:continueBefore`: on a newest-first entries answer (`order=desc`) the byte budget
+/// ended early, the `before=` to read the rest from (ledger #4741).
+pub fn layers_continue_before() -> String {
+    format!("{LAYERS}continueBefore")
+}
+
+/// `layers:byteSize`: on a bodyless entries answer (`omit=body`), the size in bytes of the
+/// entry as the host stores and serves it (ledger #4741).
+pub fn layers_byte_size() -> String {
+    format!("{LAYERS}byteSize")
+}
+
+/// `dcterms:title`.
+pub const DCT_TITLE: &str = "http://purl.org/dc/terms/title";
+
 /// `ik:seq`: an entry's place in its layer's feed, stamped by the host.
 pub fn ik_seq() -> String {
     format!("{IK}seq")

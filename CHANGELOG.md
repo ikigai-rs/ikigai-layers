@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.14.5
+
+### Upgrade from older versions
+
+Nothing stored changes, and no configuration needs an edit. Every argument is new and
+optional; a read without them answers exactly what it answered before, and an `after=` cursor
+a reader holds keeps working (`tests/entries_order.rs::a_cursor_a_reader_holds_keeps_working`).
+
+### Added
+
+- `order=desc` with `before=` on `entries`, `entry-metadata` and `graph:{slug}`: the newest
+  entries first, paged back by `ik:seq` (ledger #4741). With a byte budget, such an answer cut
+  early continues with `before=`, said as `layers:continueBefore`.
+- `omit=body` on `entries` and `graph:{slug}`: each entry's metadata, title, links and
+  `layers:byteSize`, without its body, under the layer's read capability.
+- The head is `entries order=desc limit=1 omit=body` (or `entry-metadata last=1`): documented,
+  with no new resource.
+- The JSON-LD stamp context names `byteSize` and `continueBefore`.
+
 ## 0.14.4
 
 ### Upgrade from older versions
