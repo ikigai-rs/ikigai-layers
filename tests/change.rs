@@ -859,3 +859,47 @@ fn a_linked_journal_payload_is_named_as_its_configuration_file() {
     );
     assert!(!e.0.contains(".change/"), "{e}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_configuration_directory_reached_through_a_link_takes_a_write() {
+    let config = Scratch::new("change-linked-home");
+    write_config(&config);
+    let key = key(config.path());
+    let place = Scratch::new("change-linked-place");
+    let home = place.path().join("home");
+    std::os::unix::fs::symlink(config.path(), &home).unwrap();
+    let state = Scratch::new("change-linked-state");
+    let host = Host::open(&home, state.path(), &key).unwrap();
+    block_on(host.apply_change(&revision(&home).unwrap(), &[("enrollment.toml", "")])).unwrap();
+    assert!(home.is_symlink());
+    assert_eq!(
+        fs::read_to_string(config.path().join("enrollment.toml")).unwrap(),
+        ""
+    );
+}
+
+#[test]
+fn a_damaged_pending_change_says_how_to_go_on() {
+    for (manifest, says) in [
+        ("{", "cannot read the pending configuration change"),
+        (
+            r#"{"revision": "x", "files": [{"name": "collabs/new.toml", "old": null, "new": [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}]}"#,
+            "collabs/new.toml are missing or damaged",
+        ),
+    ] {
+        let config = Scratch::new("change-damaged");
+        write_config(&config);
+        let key = key(config.path());
+        config.write(".change/manifest", manifest);
+        let state = Scratch::new("change-damaged-state");
+        let open = || Host::open(config.path(), state.path(), &key).map(|_| ());
+        let refusal = open().unwrap_err().0;
+        assert!(
+            refusal.contains(says) && refusal.contains("remove .change and reopen"),
+            "{refusal}"
+        );
+        fs::remove_dir_all(config.path().join(".change")).unwrap();
+        open().unwrap();
+    }
+}

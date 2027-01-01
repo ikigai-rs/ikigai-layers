@@ -1944,4 +1944,9 @@ fn onboarding_refuses_to_write_past_a_conflicting_published_change() {
     assert_eq!(edge.read("enrollment.toml").unwrap(), newer);
     assert!(door_mint(&edge, &fp).is_none());
     assert!(dir.join(".change/manifest").exists());
+    let said = status(&edge)["error"].to_string();
+    assert!(
+        said.contains("configuration files differ from the pending change: enrollment.toml"),
+        "{said}"
+    );
 }

@@ -784,7 +784,8 @@ impl Host {
             let _lock = match crate::change::lock_for_write(self.config_dir()) {
                 Ok(lock) => lock,
                 Err(e) => {
-                    eprintln!("ikigai-layers: onboard: {e}");
+                    eprintln!("ikigai-layers: onboard: applying entitlements failed: {e}");
+                    onboard.failed(e.to_string());
                     return;
                 }
             };

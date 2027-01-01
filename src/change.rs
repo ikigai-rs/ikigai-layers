@@ -249,7 +249,14 @@ fn check_journal_links(path: &Path, journal: &Path) -> Result<()> {
 
 fn check_target(dir: &Path, name: &str) -> Result<()> {
     let path = dir.join(name);
-    for (component, target) in [(path.parent().unwrap(), false), (path.as_path(), true)] {
+    // The configuration directory itself may be reached through a link: a rename inside it
+    // replaces nothing but the target.
+    let parent = path.parent().filter(|parent| *parent != dir);
+    for (component, target) in parent
+        .map(|parent| (parent, false))
+        .into_iter()
+        .chain([(path.as_path(), true)])
+    {
         match fs::symlink_metadata(component) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 let reason = if target {
@@ -578,10 +585,11 @@ fn committed_error(error: ConfigError) -> ConfigError {
 
 fn replay(dir: &Path, journal: &Path, rollback_first: bool) -> Result<()> {
     let path = journal.join("manifest");
-    let bytes = fs::read(&path)
-        .map_err(|e| ConfigError(format!("cannot read the pending configuration change: {e}")))?;
-    let manifest: Manifest = serde_json::from_slice(&bytes)
-        .map_err(|e| ConfigError(format!("cannot read the pending configuration change: {e}")))?;
+    let unreadable = |e: &dyn std::fmt::Display| {
+        ConfigError(format!("cannot read the pending configuration change: {e}. To keep the files now in place, remove .change and reopen"))
+    };
+    let bytes = fs::read(&path).map_err(|e| unreadable(&e))?;
+    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| unreadable(&e))?;
     for name in ["grants.json", "clients.json"] {
         check_target(dir, name)?;
     }
@@ -623,7 +631,7 @@ fn replay(dir: &Path, journal: &Path, rollback_first: bool) -> Result<()> {
     }
     if !damaged.is_empty() {
         return Err(ConfigError(format!(
-            "the pending change's copies of {} are missing or damaged",
+            "the pending change's copies of {} are missing or damaged. To keep the files now in place, remove .change and reopen",
             damaged.join(", ")
         )));
     }

@@ -337,6 +337,12 @@ impl Onboard {
         })
     }
 
+    /// Say in the status that the last application did not run, and why. What is in force
+    /// stays as it was; the next application clears it.
+    pub(crate) fn failed(&self, error: String) {
+        self.status.lock().expect("status lock").error = Some(error);
+    }
+
     /// Apply every entitlement on the grants layer: recompute what is in force, and write the
     /// files when it changed. `now` decides expiry. Never fails: what went wrong is in the
     /// status, and on the host's log (stderr).

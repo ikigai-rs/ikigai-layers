@@ -21,6 +21,9 @@ file is kept.
   need a restart before the host serves them. Deleting a configuration file is not supported
   yet. A hand edit made between the last disk check and the renames is lost; stop other editors
   while a runtime write is in progress.
+- When onboarding cannot write because a pending configuration change conflicts with a newer
+  edit, or another program holds the configuration, its status answers the reason as `error`.
+  What is in force stays as it was.
 
 ## 0.14.4
 
