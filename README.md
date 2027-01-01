@@ -448,6 +448,21 @@ admin brian: gains urn:cap:layers:admin:read, administering this host's configur
 `grants` refuses, naming the entry and writing nothing, a key other than `read`, a name that
 is no participant in `participants.ttl`, and a joined identity.
 
+### Storing a checked change from the host library
+
+A trusted caller can use `host.apply_change(&revision, &writes).await` with a slice of
+`(relative file name, complete text)` pairs. Read the revision with `config::revision`.
+The host checks the staged batch as it would at open and derives both enrollment files.
+The result gives the new revision and `restart_needed` for a layer or document change.
+The resources above remain read-only. If a hand edit intervenes, reload the host or undo
+the named edits before retrying.
+
+Reserve `.change/` in the configuration directory for the host. At open, the host discards
+a stage without a published manifest and finishes a published change before loading any
+layers. After an I/O error during installation, reopen the host and read the revision again.
+Use regular files and directories for configuration and the journal. The host refuses
+symbolic links there.
+
 ## Onboarding a node by itself
 
 Two layers, both configuration (the example pair is [`onboard/`](onboard/), with its

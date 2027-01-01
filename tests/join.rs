@@ -359,6 +359,20 @@ fn a_join_lobby_needs_a_join_table_and_a_key_that_signs() {
 }
 
 #[test]
+fn staged_checks_probe_the_join_key_at_home() {
+    let d = door();
+    let dir = d.config.path();
+    let rev = ikigai_layers::config::revision(dir).unwrap();
+    let writes = [("enrollment.toml", "")];
+    d.config.write("join.pem", "not a key");
+    let err = block_on(d.host.apply_change(&rev, &writes)).unwrap_err();
+    assert!(err.0.contains("`join.host_key` cannot sign"), "{err}");
+    assert!(!dir.join(".change").exists());
+    d.config.write("join.pem", &host_key_pem());
+    block_on(d.host.apply_change(&rev, &writes)).unwrap();
+}
+
+#[test]
 fn the_poster_holds_the_certificate_it_states() {
     let d = door();
     let (pem, fp) = certificate("alice");

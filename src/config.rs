@@ -2458,6 +2458,14 @@ pub fn read_files(dir: &Path) -> Result<Vec<String>, ConfigError> {
 /// its bytes, as lowercase hex. So it changes when any of those files changes, appears or goes,
 /// and not otherwise: a file the configuration does not read changes nothing.
 pub fn revision(dir: &Path) -> Result<String, ConfigError> {
+    revision_with(dir, |_, _| {})
+}
+
+/// Observe the exact bytes hashed, so a writer can also identify which inputs changed.
+pub(crate) fn revision_with(
+    dir: &Path,
+    mut observe: impl FnMut(&str, &[u8]),
+) -> Result<String, ConfigError> {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
     for file in read_files(dir)? {
@@ -2466,6 +2474,7 @@ pub fn revision(dir: &Path) -> Result<String, ConfigError> {
         digest.update([0]);
         match std::fs::read(&path) {
             Ok(bytes) => {
+                observe(&file, &bytes);
                 digest.update(b"present\0");
                 digest.update((bytes.len() as u64).to_be_bytes());
                 digest.update(&bytes);

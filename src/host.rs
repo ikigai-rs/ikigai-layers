@@ -262,6 +262,7 @@ pub const LOCK_FILE: &str = "host.lock";
 /// connection) and a participant enrolled a minute ago must be able to write.
 pub struct Host {
     config_dir: PathBuf,
+    pub(crate) configuration: tokio::sync::Mutex<crate::change::Snapshot>,
     layers: BTreeMap<String, Arc<LayerState>>,
     notify: Arc<Notify>,
     /// The feeds' epoch, the incarnation of this state (ledger #4114, [`feed::EPOCH_FILE`]).
@@ -284,6 +285,54 @@ pub struct Host {
     turn: tokio::sync::Mutex<()>,
     /// Held, never read: the state directory's lock lives exactly as long as the host.
     _lock: File,
+}
+
+pub(crate) struct Checked {
+    match_budget: EvaluationBudget,
+    entries_budget: Option<usize>,
+    onboard: Option<Onboard>,
+    join_config: Option<(config::JoinConfig, ikigai_core::Kernel)>,
+    json: Egress,
+    egress: BTreeMap<String, serde_json::Value>,
+}
+
+// Both open and a staged change run these checks before touching state. Host options
+// are read-only at runtime. Resolve their key references at home, never in the journal.
+pub(crate) async fn check_config(config: &Config, home: &Path) -> Result<Checked, ConfigError> {
+    let match_budget = EvaluationBudget::new(config::load_match_budget(&config.dir)?);
+    let entries_budget = config::load_entries_budget(&config.dir, &config.layers)?;
+    let onboard = config::load_onboard(home, &config.layers)?;
+    if let Some(onboard) = &onboard {
+        config::check_controller_says(onboard, &config.collabs)?;
+    }
+    let onboard = onboard.map(Onboard::new);
+    let join_config = if let Some(join) = config::load_join(home, &config.layers)? {
+        let signer = Join::checked_signer(&join)
+            .await
+            .map_err(|e| ConfigError(format!("`join.host_key` cannot sign an entitlement: {e}")))?;
+        Some((join, signer))
+    } else {
+        None
+    };
+    let json = Egress::new();
+    let mut egress = BTreeMap::new();
+    for (name, def) in &config.layers {
+        compile_shapes(def).map_err(|e| ConfigError(format!("layer `{name}`: {e}")))?;
+        let context = egress_context(&def.context)
+            .map_err(|e| ConfigError(format!("layer `{name}`: {e}")))?;
+        json.check_async(name, &context)
+            .await
+            .map_err(|e| ConfigError(format!("layer `{name}`: {e}")))?;
+        egress.insert(name.clone(), context);
+    }
+    Ok(Checked {
+        match_budget,
+        entries_budget,
+        onboard,
+        join_config,
+        json,
+        egress,
+    })
 }
 
 impl Host {
@@ -321,30 +370,26 @@ impl Host {
         key: &StateKey,
         migration: Migration,
     ) -> Result<Arc<Host>, ConfigError> {
-        let config = Config::load(&config_dir)?;
-        let match_budget = EvaluationBudget::new(config::load_match_budget(&config.dir)?);
-        let entries_budget = config::load_entries_budget(&config.dir, &config.layers)?;
-        let onboard = config::load_onboard(&config.dir, &config.layers)?;
-        if let Some(onboard) = &onboard {
-            config::check_controller_says(onboard, &config.collabs)?;
-        }
-        let onboard = onboard.map(Onboard::new);
-        let join_config = config::load_join(&config.dir, &config.layers)?;
+        let home = config_dir.as_ref();
+        let config_lock = crate::change::lock(home)?;
+        crate::change::recover(home)?;
+        let configuration = tokio::sync::Mutex::new(crate::change::Snapshot::read(home)?);
+        let config = Config::load(home)?;
+        let Checked {
+            match_budget,
+            entries_budget,
+            onboard,
+            join_config,
+            json,
+            mut egress,
+        } = futures::executor::block_on(check_config(&config, home))?;
+        drop(config_lock);
         let public: std::collections::BTreeSet<String> = config
             .layers
             .values()
             .filter(|d| d.feed.as_ref().is_some_and(|f| f.public))
             .map(|d| d.name.clone())
             .collect();
-        let json = Egress::new();
-        let mut egress = BTreeMap::new();
-        for (name, def) in &config.layers {
-            compile_shapes(def).map_err(|e| ConfigError(format!("layer `{name}`: {e}")))?;
-            let context = egress_context(&def.context)
-                .and_then(|context| json.check(name, &context).map(|()| context))
-                .map_err(|e| ConfigError(format!("layer `{name}`: {e}")))?;
-            egress.insert(name.clone(), context);
-        }
         let state_dir = state_dir.as_ref();
         let lock = lock_state(state_dir).map_err(ConfigError)?;
         at_rest::tighten(state_dir).map_err(ConfigError)?;
@@ -397,11 +442,6 @@ impl Host {
                 .map_err(|e| ConfigError(format!("the public join: {e}")))
             })
             .transpose()?;
-        if let Some(join) = &join {
-            futures::executor::block_on(join.probe()).map_err(|e| {
-                ConfigError(format!("`join.host_key` cannot sign an entitlement: {e}"))
-            })?;
-        }
         let mut layers = BTreeMap::new();
         for (name, def) in config.layers {
             let dir = state_dir.join(&name);
@@ -445,6 +485,7 @@ impl Host {
             let feeds = FeedShare::new(weak.clone(), &layers);
             Host {
                 config_dir: config.dir,
+                configuration,
                 layers,
                 notify: Arc::new(Notify::default()),
                 epoch,
@@ -724,7 +765,15 @@ impl Host {
     /// Apply the grants layer's entitlements, at `now`. Nothing to do without `[onboard]`.
     pub(crate) async fn apply_entitlements(&self, now: ikigai_core::Time) {
         if let Some(onboard) = &self.onboard {
+            let mut snapshot = self.configuration.lock().await;
+            let current = snapshot.check(self.config_dir()).is_ok();
             onboard.apply(self, now).await;
+            // Onboarding itself can append participants and write entitlements.
+            if current {
+                if let Ok(next) = crate::change::Snapshot::read(self.config_dir()) {
+                    *snapshot = next;
+                }
+            }
         }
     }
 

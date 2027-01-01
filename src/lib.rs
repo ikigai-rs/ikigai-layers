@@ -142,6 +142,8 @@
 #[cfg(feature = "host")]
 pub mod at_rest;
 #[cfg(feature = "host")]
+pub mod change;
+#[cfg(feature = "host")]
 pub mod channel;
 #[cfg(feature = "host")]
 pub mod config;

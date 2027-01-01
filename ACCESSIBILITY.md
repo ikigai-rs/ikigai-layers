@@ -142,6 +142,9 @@ presentation has not been evaluated here.
   this request is <verb>: no configuration resource is written yet; ask with Source``; an atom
   nobody wrote is refused naming it and the file it would be (``no layer `nope` is defined:
   layers/nope.toml does not exist``), and a malformed key names it and spells out the rule.
+- **Configuration writes from the host library** (`src/change.rs`, ledger #4308) name both
+  revisions when `if=` is stale. A hand edit names the files that changed and says to reload
+  the host or undo the edits. A failed staged check uses the host or generator's refusal.
 - **The state key's refusals** (`src/at_rest.rs`): ``the state identity <path>: …`` says what
   is wrong (does not exist, cannot be read, a bad line by its number, or, on unix, an owner or
   mode another account could use) and, for an owner or a mode, the `chmod` or `chown` to run,

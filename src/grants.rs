@@ -285,6 +285,14 @@ pub fn derive(dir: &Path) -> Result<(Config, Enrollment), ConfigError> {
         }
     }
     let config = Config::load(dir)?;
+    let enrollment = derive_loaded(&config)?;
+    Ok((config, enrollment))
+}
+
+/// Derive from the very configuration the host checked on the stage.
+pub(crate) fn derive_loaded(config: &Config) -> Result<Enrollment, ConfigError> {
+    let dir = &config.dir;
+    let at = dir.display();
     if config.collabs.is_empty() {
         return Err(ConfigError(format!(
             "{at} holds no manifest (collabs/*.toml), so the enrollment would grant no one \
@@ -292,9 +300,8 @@ pub fn derive(dir: &Path) -> Result<(Config, Enrollment), ConfigError> {
              written"
         )));
     }
-    let fingerprints = load_fingerprints(dir, &config)?;
-    let enrollment = generate(&config, &fingerprints)?;
-    Ok((config, enrollment))
+    let fingerprints = load_fingerprints(dir, config)?;
+    generate(config, &fingerprints)
 }
 
 impl Enrollment {
