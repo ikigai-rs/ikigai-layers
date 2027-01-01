@@ -4656,6 +4656,11 @@ impl Endpoint for CollabParticipants {
 /// so no answer counts or names a feed's readers (ledger #3284).
 fn readable_manifest(manifest: &Manifest, host: &Host) -> Manifest {
     let mut readable = manifest.clone();
+    // A stored layer is not yet bound to this host; do not expose its grants before
+    // its access model (including feed privacy) is being served.
+    readable
+        .mounts
+        .retain(|mount| host.layer(&mount.layer).is_some());
     for mount in &mut readable.mounts {
         if let Some(feed) = host.layer(&mount.layer).and_then(|s| s.def.feed.as_ref()) {
             mount
@@ -4738,11 +4743,33 @@ impl Endpoint for CollabEndpoint {
         let manifest = collabs
             .get(name)
             .ok_or_else(|| Error::NotFound(format!("no collaboration `{name}`")))?;
+        let pending: Vec<_> = manifest
+            .mounts
+            .iter()
+            .filter(|mount| self.host.layer(&mount.layer).is_none())
+            .map(|mount| mount.layer.clone())
+            .collect();
         let manifest = readable_manifest(manifest, &self.host);
         let repr = if face(inv, &[TURTLE, JSON])? == JSON {
-            Representation::new(ReprType::new(JSON), Self::json(&manifest).into_bytes())
+            let mut json: serde_json::Value =
+                serde_json::from_str(&Self::json(&manifest)).expect("generated JSON");
+            if !pending.is_empty() {
+                json["pendingLayers"] = serde_json::json!(pending
+                    .iter()
+                    .map(|layer| format!(
+                        "layer `{layer}` is stored but not yet served; restart the host"
+                    ))
+                    .collect::<Vec<_>>());
+            }
+            Representation::new(ReprType::new(JSON), json.to_string().into_bytes())
         } else {
-            turtle(Self::turtle(&manifest))
+            let notes: String = pending
+                .iter()
+                .map(|layer| {
+                    format!("# Layer `{layer}` is stored but not yet served; restart the host.\n")
+                })
+                .collect();
+            turtle(format!("{notes}{}", Self::turtle(&manifest)))
         };
         Ok(repr)
     }

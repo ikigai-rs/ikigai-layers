@@ -264,6 +264,7 @@ pub struct Host {
     config_dir: PathBuf,
     pub(crate) configuration: tokio::sync::Mutex<crate::change::Snapshot>,
     layers: BTreeMap<String, Arc<LayerState>>,
+    pub(crate) committed_layers: std::sync::RwLock<BTreeMap<String, LayerDef>>,
     notify: Arc<Notify>,
     /// The feeds' epoch, the incarnation of this state (ledger #4114, [`feed::EPOCH_FILE`]).
     epoch: String,
@@ -371,8 +372,20 @@ impl Host {
         migration: Migration,
     ) -> Result<Arc<Host>, ConfigError> {
         let home = config_dir.as_ref();
-        let config_lock = crate::change::lock(home)?;
-        crate::change::recover(home)?;
+        let config_lock = if home.exists() {
+            loop {
+                let shared = crate::change::lock_shared(home)?;
+                if !home.join(".change").exists() && !home.join(".change").is_symlink() {
+                    break Some(shared);
+                }
+                drop(shared);
+                let exclusive = crate::change::lock(home)?;
+                crate::change::recover(home)?;
+                drop(exclusive);
+            }
+        } else {
+            None
+        };
         let configuration = tokio::sync::Mutex::new(crate::change::Snapshot::read(home)?);
         let config = Config::load(home)?;
         let Checked {
@@ -442,6 +455,7 @@ impl Host {
                 .map_err(|e| ConfigError(format!("the public join: {e}")))
             })
             .transpose()?;
+        let committed_layers = std::sync::RwLock::new(config.layers.clone());
         let mut layers = BTreeMap::new();
         for (name, def) in config.layers {
             let dir = state_dir.join(&name);
@@ -487,6 +501,7 @@ impl Host {
                 config_dir: config.dir,
                 configuration,
                 layers,
+                committed_layers,
                 notify: Arc::new(Notify::default()),
                 epoch,
                 match_budget,
@@ -766,9 +781,16 @@ impl Host {
     pub(crate) async fn apply_entitlements(&self, now: ikigai_core::Time) {
         if let Some(onboard) = &self.onboard {
             let mut snapshot = self.configuration.lock().await;
+            let _lock = match crate::change::lock_for_write(self.config_dir()) {
+                Ok(lock) => lock,
+                Err(e) => {
+                    eprintln!("ikigai-layers: onboard: {e}");
+                    return;
+                }
+            };
             let current = snapshot.check(self.config_dir()).is_ok();
             onboard.apply(self, now).await;
-            // Onboarding itself can append participants and write entitlements.
+            // Do not adopt unrelated hand edits as the baseline for a runtime write.
             if current {
                 if let Ok(next) = crate::change::Snapshot::read(self.config_dir()) {
                     *snapshot = next;
@@ -893,11 +915,7 @@ impl Host {
         &self,
         participants: &Participants,
     ) -> Result<BTreeMap<String, config::Manifest>, ConfigError> {
-        let defs: BTreeMap<String, LayerDef> = self
-            .layers
-            .iter()
-            .map(|(name, state)| (name.clone(), state.def.clone()))
-            .collect();
+        let defs = self.committed_layers.read().expect("committed layers lock");
         config::load_collabs(&self.config_dir, &defs, participants)
     }
 }

@@ -145,6 +145,13 @@ presentation has not been evaluated here.
 - **Configuration writes from the host library** (`src/change.rs`, ledger #4308) name both
   revisions when `if=` is stale. A hand edit names the files that changed and says to reload
   the host or undo the edits. A failed staged check uses the host or generator's refusal.
+- **Runtime configuration writes** (`src/change.rs`): a stale revision names the expected and
+  current revisions; a disk edit names the files and says to reload or undo the edits. A
+  conflicting pending change names the files and explains how to keep the edits or the change.
+  A linked write target says why it cannot be replaced. Lock contention says another program is
+  writing and that retrying is safe. A collaboration mount whose layer is stored but not yet
+  served is named in a Turtle comment or the JSON `pendingLayers` field; the other mounts remain
+  readable.
 - **The state key's refusals** (`src/at_rest.rs`): ``the state identity <path>: …`` says what
   is wrong (does not exist, cannot be read, a bad line by its number, or, on unix, an owner or
   mode another account could use) and, for an owner or a mode, the `chmod` or `chown` to run,
@@ -326,3 +333,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-la
 | 2026-12-22 | Enrollment and public join rate refusals give the wait in milliseconds. HTTP doors also give whole seconds in `Retry-After`. |
 | 2026-12-22 | RSS feed face: escaped body text, author opt-in, and the newest 100 entries. |
 | 2026-12-31 | The refusals of a write that comes to more than the layer allows once parsed or once stored; each violation in a shapes refusal is cut to 500 characters. |
+| 2027-01-01 | Runtime configuration write refusals and the notice for a stored layer awaiting restart. |

@@ -2402,3 +2402,24 @@ fn a_deny_on_an_open_connection_stops_an_answer_it_read_before() {
         }
     }
 }
+
+#[test]
+fn a_running_join_lobby_cannot_lose_its_join_role() {
+    let door = door_with("");
+    let dir = door.config.path();
+    let old = std::fs::read_to_string(dir.join("layers/join.toml")).unwrap();
+    let changed = old.replace("join    = \"public\"", "# join removed");
+    let e = futures::executor::block_on(door.host.apply_change(
+        &ikigai_layers::config::revision(dir).unwrap(),
+        &[("layers/join.toml", &changed)],
+    ))
+    .unwrap_err();
+    assert!(
+        e.0.contains("cannot change its model, feed, lobby or join"),
+        "{e}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("layers/join.toml")).unwrap(),
+        old
+    );
+}

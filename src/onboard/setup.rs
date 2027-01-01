@@ -415,6 +415,7 @@ pub fn setup(opts: &Options) -> Result<Report, String> {
             dir.display()
         ));
     }
+    let _lock = crate::change::lock_for_write(dir).map_err(|e| e.to_string())?;
     let door_dir = check_door_dir(&opts.door_dir)?;
     check_door_name(&opts.door_name)?;
     let trust_dir = trust_dir_of(&door_dir);
