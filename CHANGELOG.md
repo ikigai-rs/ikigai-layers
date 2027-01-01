@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A repeated `say` under a live idempotency key, including a conflicting reuse, no longer
+  ends cached layer reads (ledger #4446). A first write and a write after the key window
+  still end them before their feed event is visible. Nothing stored changes.
+
 ## 0.14.4
 
 ### Upgrade from older versions

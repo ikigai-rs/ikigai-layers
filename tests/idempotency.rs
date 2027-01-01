@@ -388,3 +388,206 @@ impl ikigai_core::Clock for LaterClock {
         ikigai_core::Time::from_millis(1_791_590_400_000 + 24 * 3600 * 1000 + 60_000)
     }
 }
+
+#[test]
+fn a_replayed_say_keeps_entries_cached() {
+    let f = fixture();
+    let cap = member(&bobby());
+    let entries = request(Verb::Source, "urn:layer:talk:entries", &[]);
+    let say = keyed_say("talk", &message("cached"), "k-cache", &[]);
+    block_on(f.kernel.issue(entries.clone(), &cap)).unwrap();
+    assert!(f.kernel.is_cached(&entries, &cap));
+    send(&f.kernel, say.clone(), &cap).unwrap();
+    assert!(
+        !f.kernel.is_cached(&entries, &cap),
+        "the first say cuts entries"
+    );
+    block_on(f.kernel.issue(entries.clone(), &cap)).unwrap();
+    assert!(f.kernel.is_cached(&entries, &cap));
+    send(&f.kernel, say, &cap).unwrap();
+    assert!(
+        f.kernel.is_cached(&entries, &cap),
+        "a replay keeps entries cached"
+    );
+}
+
+#[test]
+fn a_conflicting_key_keeps_entries_cached() {
+    let f = fixture();
+    let cap = member(&bobby());
+    let entries = request(Verb::Source, "urn:layer:talk:entries", &[]);
+    send(
+        &f.kernel,
+        keyed_say("talk", &message("first"), "k-conflict", &[]),
+        &cap,
+    )
+    .unwrap();
+    block_on(f.kernel.issue(entries.clone(), &cap)).unwrap();
+    assert!(f.kernel.is_cached(&entries, &cap));
+    assert!(send(
+        &f.kernel,
+        keyed_say("talk", &message("other"), "k-conflict", &[]),
+        &cap
+    )
+    .is_err());
+    assert!(f.kernel.is_cached(&entries, &cap));
+}
+
+#[test]
+fn a_replay_before_the_first_say_returns_sees_the_write() {
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+    let f = fixture();
+    let cap = member(&bobby());
+    let entries = request(Verb::Source, "urn:layer:talk:entries", &[]);
+    let say = keyed_say("talk", &message("in flight"), "k-flight", &[]);
+    assert!(!text(&block_on(f.kernel.issue(entries.clone(), &cap)).unwrap()).contains("in flight"));
+    assert!(f.kernel.is_cached(&entries, &cap));
+    let (bumped, on_bump) = mpsc::channel();
+    let (go, on_go) = mpsc::channel();
+    let on_go = Mutex::new(on_go);
+    f.host.notify().pause_after_bump(Some(Arc::new(move || {
+        bumped.send(()).unwrap();
+        on_go
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap();
+    })));
+    std::thread::scope(|s| {
+        let first_say = say.clone();
+        let kernel = &f.kernel;
+        let writer_cap = &cap;
+        let writer = s.spawn(move || send(kernel, first_say, writer_cap));
+        on_bump.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(!writer.is_finished());
+        assert_eq!(
+            source(&f.kernel, "urn:layer:talk:feed", &[("after", "0")], &cap)
+                .lines()
+                .count(),
+            1,
+            "the event is already visible"
+        );
+        assert!(
+            !f.kernel.is_cached(&entries, &cap),
+            "reveal cuts before the event is visible"
+        );
+        let replay = send(&f.kernel, say, &cap).unwrap();
+        let read = text(&block_on(f.kernel.issue(entries.clone(), &cap)).unwrap());
+        assert!(read.contains("in flight"), "{read}");
+        assert!(f.kernel.is_cached(&entries, &cap));
+        f.host.notify().pause_after_bump(None);
+        go.send(()).unwrap();
+        assert_eq!(writer.join().unwrap().unwrap(), replay);
+    });
+}
+
+#[test]
+fn a_recorded_failure_keeps_entries_cached() {
+    use base64::Engine;
+    use ikigai_core::idempotency::{Replay, ReplayOutcome};
+    let mut f = fixture();
+    let cap = member(&bobby());
+    let say = keyed_say("talk", &message("failure record"), "k-failure", &[]);
+    let iri = send(&f.kernel, say.clone(), &cap).unwrap();
+    let id = iri.rsplit(':').next().unwrap().trim();
+    let path = f
+        .state
+        .path()
+        .join("talk/graphs/bobby")
+        .join(format!("{id}.ttl"));
+    let contents =
+        String::from_utf8(unsealed(f.config.path(), &std::fs::read(&path).unwrap())).unwrap();
+    let (line, turtle) = contents.split_once('\n').unwrap();
+    let encoded = line.strip_prefix("#ik:replay ").unwrap();
+    let mut record = Replay::from_bytes(
+        &base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap(),
+    )
+    .unwrap();
+    // A synthetic record covers the failure branch; today say records successes only.
+    record.outcome = ReplayOutcome::Conflict("recorded failure".into());
+    let contents = format!(
+        "#ik:replay {}\n{turtle}",
+        base64::engine::general_purpose::STANDARD.encode(record.to_bytes())
+    );
+    std::fs::write(path, sealed(f.config.path(), contents.as_bytes())).unwrap();
+    f.reopen();
+    let entries = request(Verb::Source, "urn:layer:talk:entries", &[]);
+    block_on(f.kernel.issue(entries.clone(), &cap)).unwrap();
+    assert!(f.kernel.is_cached(&entries, &cap));
+    assert!(
+        matches!(send(&f.kernel, say, &cap), Err(Error::Conflict(ref detail)) if detail == "recorded failure")
+    );
+    assert!(f.kernel.is_cached(&entries, &cap));
+}
+
+#[test]
+fn a_replay_writes_no_feed_event_and_does_not_wake_a_waiter() {
+    use futures::task::{waker, ArcWake};
+    use std::future::Future;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+    use std::task::{Context, Poll};
+    struct Wakes(AtomicUsize);
+    impl ArcWake for Wakes {
+        fn wake_by_ref(arc: &Arc<Self>) {
+            arc.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let f = fixture();
+    let cap = member(&bobby());
+    let say = keyed_say("talk", &message("quiet replay"), "k-wait", &[]);
+    send(&f.kernel, say.clone(), &cap).unwrap();
+    let feed = request(
+        Verb::Source,
+        "urn:layer:talk:feed",
+        &[("after", "1"), ("wait", "60")],
+    );
+    let mut waiting = Box::pin(f.kernel.issue(feed, &cap));
+    let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
+    let waker = waker(wakes.clone());
+    assert!(matches!(
+        waiting.as_mut().poll(&mut Context::from_waker(&waker)),
+        Poll::Pending
+    ));
+    assert_eq!(f.host.notify().parked(), 1);
+    send(&f.kernel, say, &cap).unwrap();
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+    assert_eq!(f.host.notify().parked(), 1);
+    assert_eq!(
+        source(&f.kernel, "urn:layer:talk:feed", &[("after", "0")], &cap)
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_expired_key_is_a_new_say_and_cuts_entries() {
+    use std::sync::{atomic::AtomicU64, Arc};
+    struct Clock(AtomicU64);
+    impl ikigai_core::Clock for Clock {
+        fn now(&self) -> ikigai_core::Time {
+            ikigai_core::Time::from_millis(self.0.load(Ordering::SeqCst))
+        }
+    }
+    let mut f = fixture();
+    let start = 1_791_590_400_000;
+    let clock = Arc::new(Clock(AtomicU64::new(start)));
+    f.kernel = kernel_over(&f.host).with_clock(clock.clone());
+    let cap = member(&bobby());
+    let entries = request(Verb::Source, "urn:layer:talk:entries", &[]);
+    let say = keyed_say("talk", &message("expired"), "k-expired", &[]);
+    let first = send(&f.kernel, say.clone(), &cap).unwrap();
+    block_on(f.kernel.issue(entries.clone(), &cap)).unwrap();
+    assert!(f.kernel.is_cached(&entries, &cap));
+    clock
+        .0
+        .store(start + 24 * 3600 * 1000 + 1, Ordering::SeqCst);
+    let second = send(&f.kernel, say, &cap).unwrap();
+    assert_ne!(first, second);
+    assert!(!f.kernel.is_cached(&entries, &cap));
+    assert_eq!(copies(&f.kernel, "talk", "expired", &bobby()), 2);
+}
