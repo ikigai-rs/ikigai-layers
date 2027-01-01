@@ -270,8 +270,8 @@ pub fn keys<'a>(
             return Err(format!(
                 "entries <{other}> and <{name}> of feed `{layer}` have the same record key \
                  `{key}` (the same dcterms:issued microsecond and clock identifier), so their \
-                 documents would overwrite each other: neither has a document until one is \
-                 superseded by an entry issued at another time"
+                 documents would overwrite each other and neither has one. A feed keeps every \
+                 entry, so say both again: each new entry gets a key of its own"
             ));
         }
         keys.insert(name.to_string(), key);

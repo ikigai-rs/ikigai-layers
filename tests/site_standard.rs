@@ -384,7 +384,10 @@ fn two_entries_with_the_same_key_are_refused() {
     assert_eq!(tid(at, a).unwrap(), tid(at, b).unwrap());
     let why = standard::keys("releases", [(a, at), (b, at)]).unwrap_err();
     assert!(
-        why.contains(a) && why.contains(b) && why.contains("same record key"),
+        why.contains(a)
+            && why.contains(b)
+            && why.contains("same record key")
+            && why.contains("say both again"),
         "{why}"
     );
     let keys = standard::keys("releases", [(a, at), (b, "2026-11-10T12:00:01Z")]).unwrap();
