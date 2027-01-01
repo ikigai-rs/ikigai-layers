@@ -14,6 +14,7 @@
 //! urn:layers:collab:name:{collab}:mount:layer:{layer}    one [[mount]] table of it
 //! urn:layers:participant                                 the participants graph
 //! urn:layers:participant:name:{name}                     one participant's statements (endpoints.rs)
+//! urn:layers:participant:fingerprint:{fingerprint}       one host client's statements
 //! urn:layers:enrollment                                  every enrolled fingerprint
 //! urn:layers:enrollment:fingerprint:{fingerprint}        one of them, and whom it names
 //! urn:layers:grant | client                              grants.json, clients.json, derived
@@ -79,6 +80,11 @@ pub fn participant_resource(name: &str) -> String {
     format!("{PARTICIPANTS}:name:{name}")
 }
 
+/// The atom naming a host-client participant by its full fingerprint.
+pub fn participant_fingerprint_resource(fingerprint: &str) -> String {
+    format!("{PARTICIPANTS}:fingerprint:{fingerprint}")
+}
+
 /// The atom naming one enrolled certificate. Its fingerprint is one peer's view of a
 /// principal, this host's: opaque, never assumed to be what another peer sees (ledger #4556).
 pub fn enrollment_resource(fingerprint: &str) -> String {
@@ -111,6 +117,7 @@ pub(super) enum Admin {
     Mount,
     Collab,
     Participants,
+    ParticipantFingerprint,
     Enrollments,
     Enrollment,
     Grants,
@@ -132,6 +139,7 @@ impl Admin {
             Admin::Mount,
             Admin::Collab,
             Admin::Participants,
+            Admin::ParticipantFingerprint,
             Admin::Enrollments,
             Admin::Enrollment,
             Admin::Grants,
@@ -152,6 +160,7 @@ impl Admin {
             Admin::Mount => mount_resource("{collab}", "{layer}"),
             Admin::Collab => collab_resource("{collab}"),
             Admin::Participants => PARTICIPANTS.into(),
+            Admin::ParticipantFingerprint => participant_fingerprint_resource("{fingerprint}"),
             Admin::Enrollments => ENROLLMENTS.into(),
             Admin::Enrollment => enrollment_resource("{fingerprint}"),
             Admin::Grants => GRANTS.into(),
@@ -167,7 +176,7 @@ impl Admin {
             Admin::Document(_) => &["name"],
             Admin::Mount => &["collab", "layer"],
             Admin::Collab => &["collab"],
-            Admin::Enrollment => &["fingerprint"],
+            Admin::Enrollment | Admin::ParticipantFingerprint => &["fingerprint"],
             _ => &[],
         }
     }
@@ -178,6 +187,7 @@ impl Admin {
             Admin::Layer | Admin::Collab | Admin::Mount => vec![TOML, JSON],
             Admin::Document(kind) => vec![media_of(kind)],
             Admin::Participants => vec![TURTLE, TEXT, JSON],
+            Admin::ParticipantFingerprint => vec![TURTLE, JSON],
             Admin::Grants | Admin::Clients => vec![JSON],
             _ => vec![TEXT, JSON],
         }
@@ -193,6 +203,7 @@ impl Admin {
             Admin::Mount => "mount".into(),
             Admin::Collab => "collab".into(),
             Admin::Participants => "participants".into(),
+            Admin::ParticipantFingerprint => "participant-fingerprint".into(),
             Admin::Enrollments => "enrollments".into(),
             Admin::Enrollment => "enrollment".into(),
             Admin::Grants => "grants".into(),
@@ -212,6 +223,7 @@ impl Admin {
             Admin::Mount => "Configuration: one mount".into(),
             Admin::Collab => "Configuration: one manifest".into(),
             Admin::Participants => "Configuration: participants".into(),
+            Admin::ParticipantFingerprint => "Configuration: one host client".into(),
             Admin::Enrollments => "Configuration: enrolled certificates".into(),
             Admin::Enrollment => "Configuration: one enrolled certificate".into(),
             Admin::Grants => "Configuration: derived grants".into(),
@@ -251,6 +263,9 @@ impl Admin {
                 .to_string(),
             Admin::Participants => "Every participant: the participants graph, the same answer as \
                                     urn:layers:participants; as text one `participant` line each"
+                .to_string(),
+            Admin::ParticipantFingerprint => "A host client's statements in participants.ttl, \
+                                              by its full lowercase fingerprint, as Turtle or JSON"
                 .to_string(),
             Admin::Enrollments => "Every certificate fingerprint enrollment.toml enrolls: one \
                                    `enrollment` line each, with the participant it names"
@@ -483,7 +498,7 @@ impl AdminEndpoint {
                         serde_json::json!({
                             "participant": m.participant.iri(),
                             "name": name,
-                            "resource": name.map(participant_resource),
+                            "resource": name.map(participant_resource).or_else(|| m.participant.fingerprint().map(participant_fingerprint_resource)),
                             "types": m.types,
                             "label": m.label,
                         })
@@ -498,6 +513,53 @@ impl AdminEndpoint {
                         line.push_str(&format!(" resource={resource}"));
                     }
                     line
+                }))
+            }
+            Admin::ParticipantFingerprint => {
+                let fp = key("fingerprint");
+                if fp.len() != 64
+                    || !fp
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return Err(Error::InvalidArgument {
+                        name: "fingerprint".into(),
+                        detail: format!("`{fp}` is not a host-client fingerprint: give all 64 lowercase hexadecimal digits, without colons"),
+                    });
+                }
+                let as_json = face == JSON;
+                let participants =
+                    crate::config::load_participants(self.dir()).map_err(host_error)?;
+                let members: Vec<_> = participants
+                    .members
+                    .values()
+                    .filter(|m| m.participant.fingerprint() == Some(fp.as_str()))
+                    .collect();
+                if members.is_empty() {
+                    return Err(Error::NotFound(format!(
+                        "participants.ttl names no host client with fingerprint {fp}"
+                    )));
+                }
+                let iris: BTreeSet<&str> = members.iter().map(|m| m.participant.iri()).collect();
+                let own: Vec<Triple> = participants
+                    .triples
+                    .iter()
+                    .filter(|t| rdf::subject_iri(&t.subject).is_some_and(|iri| iris.contains(iri)))
+                    .cloned()
+                    .collect();
+                if !as_json {
+                    return Ok(turtle(rdf::to_turtle(&own)));
+                }
+                let rows: Vec<_> = members
+                    .iter()
+                    .map(|member| participant_json(&participants, member, "fingerprint", &fp))
+                    .collect();
+                // Different host names can carry the same fingerprint. Keep every member
+                // visible even in that case; the usual single-client face stays an object.
+                Ok(json_repr(if rows.len() == 1 {
+                    rows[0].clone()
+                } else {
+                    serde_json::json!({"fingerprint": fp, "participants": rows})
                 }))
             }
             Admin::Enrollments => {

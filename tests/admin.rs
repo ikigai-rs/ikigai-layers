@@ -58,6 +58,7 @@ fn every_resource() -> Vec<&'static str> {
         "urn:layers:collab:name:bobby:mount:layer:talk",
         "urn:layers:participant",
         "urn:layers:participant:name:bobby",
+        "urn:layers:participant:fingerprint:6f1c00000000000000000000000000000000000000000000000000000000abcd",
         "urn:layers:enrollment",
         "urn:layers:enrollment:fingerprint:aa00000000000000000000000000000000000000000000000000000000000003",
         "urn:layers:grant",
@@ -725,4 +726,174 @@ fn a_feed_scheme_is_served_byte_for_byte() {
         source(&kernel, "urn:layers:scheme", &[], &admin()),
         "scheme urn:layers:scheme:name:releases file=layers/releases.scheme.ttl layers=releases\n"
     );
+}
+
+#[test]
+fn host_client_has_a_fingerprint_atom() {
+    let f = fixture();
+    let iri = format!("urn:layers:participant:fingerprint:{GONK_FP}");
+    let answer = source(&f.kernel, &iri, &[], &admin());
+    assert!(triples(&answer)
+        .iter()
+        .any(|t| t.subject.to_string() == format!("<{}>", gonk())));
+}
+
+#[test]
+fn every_participant_set_member_resolves_to_its_own_atom() {
+    let f = fixture(); // Includes people, named machines, a host client and enrolled people.
+    let listed = json(&f.kernel, "urn:layers:participant");
+    for row in listed["participants"].as_array().unwrap() {
+        let member = row["participant"].as_str().unwrap();
+        let resource = row["resource"].as_str().unwrap_or_else(|| panic!("{row}"));
+        let answer = source(&f.kernel, resource, &[], &admin());
+        assert!(
+            triples(&answer)
+                .iter()
+                .any(|t| t.subject.to_string() == format!("<{member}>")),
+            "{resource}: {answer}"
+        );
+        assert_eq!(json(&f.kernel, resource)["participant"], member);
+    }
+    let plain = source(
+        &f.kernel,
+        "urn:layers:participant",
+        &[("as", "text/plain")],
+        &admin(),
+    );
+    assert!(
+        plain.contains(&format!(
+            "participant {} resource=urn:layers:participant:fingerprint:{GONK_FP}",
+            gonk()
+        )),
+        "{plain}"
+    );
+}
+
+#[test]
+fn fingerprint_atom_validates_keys_and_never_discloses_to_non_admins() {
+    let f = fixture();
+    let prefix = "urn:layers:participant:fingerprint:";
+    for bad in [
+        "abc".to_string(),
+        GONK_FP.to_uppercase(),
+        format!("{}z", &GONK_FP[..63]),
+    ] {
+        let err = issue(
+            &f.kernel,
+            Verb::Source,
+            &format!("{prefix}{bad}"),
+            &[],
+            &admin(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, Error::InvalidArgument { .. }), "{err}");
+        assert!(
+            err.to_string().contains("64 lowercase hexadecimal digits"),
+            "{err}"
+        );
+    }
+    let unknown = "f".repeat(64);
+    let err = issue(
+        &f.kernel,
+        Verb::Source,
+        &format!("{prefix}{unknown}"),
+        &[],
+        &admin(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::NotFound(_)), "{err}");
+    let caller = member(&participant("bobby"));
+    let denied = |fp: &str| {
+        issue(
+            &f.kernel,
+            Verb::Source,
+            &format!("{prefix}{fp}"),
+            &[],
+            &caller,
+        )
+        .unwrap_err()
+    };
+    let known = denied(GONK_FP);
+    let missing = denied(&unknown);
+    assert!(matches!(known, Error::Denied(_)), "{known}");
+    assert_eq!(
+        known.to_string().replace(GONK_FP, "<fingerprint>"),
+        missing.to_string().replace(&unknown, "<fingerprint>")
+    );
+    let err = issue(
+        &f.kernel,
+        Verb::Sink,
+        &format!("{prefix}{GONK_FP}"),
+        &[("content", "x")],
+        &Capability::root(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("read-only"), "{err}");
+}
+
+#[test]
+fn fingerprint_atom_reads_file_changes_and_coalesces_statements() {
+    let f = fixture();
+    let atom = format!("urn:layers:participant:fingerprint:{GONK_FP}");
+    let first = json(&f.kernel, &atom);
+    assert_eq!(first["fingerprint"], GONK_FP);
+    assert_eq!(first["participant"], gonk());
+    assert_eq!(first["label"], "plasma gonk");
+    assert_eq!(
+        first["onBehalfOf"],
+        serde_json::json!([participant("brian")])
+    );
+    let changed = format!(
+        "{}<{}> <http://www.w3.org/2000/01/rdf-schema#comment> \"new statement\" .\n",
+        participants_ttl(),
+        gonk()
+    );
+    f.config.write("participants.ttl", &changed);
+    let answer = source(&f.kernel, &atom, &[], &admin());
+    let own = triples(&answer);
+    assert!(answer.contains("new statement"), "{answer}");
+    assert!(own
+        .iter()
+        .all(|t| t.subject.to_string() == format!("<{}>", gonk())));
+    let set = json(&f.kernel, "urn:layers:participant");
+    assert_eq!(
+        set["participants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["participant"] == gonk())
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn fingerprint_shared_by_two_host_names_answers_both_participants() {
+    let f = fixture();
+    let other = format!("urn:iki:host:other:client:{GONK_FP}");
+    f.config.write(
+        "participants.ttl",
+        &format!(
+            "{}<{other}> a <https://ikigai-rs.dev/ns#Machine> .\n",
+            participants_ttl()
+        ),
+    );
+    let atom = format!("urn:layers:participant:fingerprint:{GONK_FP}");
+    let graph = source(&f.kernel, &atom, &[], &admin());
+    let subjects: BTreeSet<_> = triples(&graph)
+        .iter()
+        .map(|t| t.subject.to_string())
+        .collect();
+    assert_eq!(
+        subjects,
+        set(&[&format!("<{}>", gonk()), &format!("<{other}>")])
+    );
+    let answer = json(&f.kernel, &atom);
+    let subjects: BTreeSet<_> = answer["participants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["participant"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(subjects, set(&[&gonk(), &other]));
 }

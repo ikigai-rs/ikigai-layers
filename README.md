@@ -61,7 +61,7 @@ Layers are inspired by Daniel Suarez's novel *Daemon*
 | `urn:layers:participants` | Source | who each principal is, across the host (the operator's) | `urn:cap:layers:read:participants` |
 | `urn:layers:join:count` | Source | a host with a join only: three aggregate numbers about its joined readers ([Counting joined readers](#counting-joined-readers)) | `urn:cap:layers:read:join-count`, held only by the participants `join.count_readers` names |
 | `urn:layers:participant:name:{name}` | Exists | a host with `[onboard]` only: `true` or `false`, whether this host would refuse an entitlement naming `{name}` for a new certificate ([Onboarding](#asking-whether-a-node-name-is-in-use)) | `urn:cap:layer:say:{grants}`, the controller's |
-| `urn:layers:participant:name:{name}` | Source | one participant's statements in `participants.ttl`, Turtle or JSON ([Reading the configuration](#reading-the-configuration)) | `urn:cap:layers:admin:read` |
+| `urn:layers:participant:name:{name}`, `urn:layers:participant:fingerprint:{fingerprint}` | Source | one participant's statements in `participants.ttl`, Turtle or JSON ([Reading the configuration](#reading-the-configuration)) | `urn:cap:layers:admin:read` |
 | `urn:layers:layer`, `urn:layers:shape`, `urn:layers:context`, `urn:layers:scheme`, `urn:layers:collab`, `urn:layers:participant`, `urn:layers:enrollment` and their keyed atoms; `urn:layers:grant`, `urn:layers:client`, `urn:layers:revision` | Source | the configuration's files, as written, and what the generator derives from them ([Reading the configuration](#reading-the-configuration)) | `urn:cap:layers:admin:read`, held only by the participants `[admin]` names |
 | `urn:layers:me` | Source | who the door says the caller is: its principal and, when it is a participant, its kind and the collaborations granting it anything (`as=application/json` for a client) | `urn:cap:collab:read:*`, which every generated grant holds |
 | `urn:collab:{name}` | Source | a collaboration's manifest | `urn:cap:collab:read:{name}` |
@@ -416,13 +416,16 @@ files on every request, so it answers what is on disk now, and none is written y
 | `urn:layers:collab` | one `collab <resource> mounts=<layers>` line per manifest, each followed by one `mount <resource>` line per mount |
 | `urn:layers:collab:name:{collab}` | `collabs/{collab}.toml`, byte for byte, or its keys as JSON |
 | `urn:layers:collab:name:{collab}:mount:layer:{layer}` | that one `[[mount]]` table, as TOML or JSON |
-| `urn:layers:participant` | the participants graph, the same Turtle as `urn:layers:participants`; as text one `participant <iri>` line each |
+| `urn:layers:participant` | the participants graph, the same Turtle as `urn:layers:participants`; text and JSON give each participant's atom resource |
 | `urn:layers:participant:name:{name}` | Source: that participant's statements (the `Exists` above stays the controller's) |
+| `urn:layers:participant:fingerprint:{fingerprint}` | the host client's statements, Turtle or JSON; use all 64 lowercase hexadecimal digits as stored, without colons |
 | `urn:layers:enrollment` | one `enrollment <fingerprint> participant=<iri>` line per certificate `enrollment.toml` enrolls |
 | `urn:layers:enrollment:fingerprint:{fingerprint}` | that one line, or `{"fingerprint", "resource", "participant"}` |
 | `urn:layers:grant`, `urn:layers:client` | what `grants.json` and `clients.json` would hold, derived now; never written by reading |
 | `urn:layers:revision` | `revision <64 hex>`: a SHA-256 over the files the configuration reads |
 
+If host clients under different host names share a fingerprint, the fingerprint atom returns
+their statements together; its JSON face has a `participants` array of participant objects.
 Every set and atom also answers `as=application/json`. The revision digests, in this order,
 `layers.toml`, every `layers/*.toml`, the documents they name, `participants.ttl`, every
 `collabs/*.toml`, `enrollment.toml` and `entitlements.toml`, each by path, presence, length

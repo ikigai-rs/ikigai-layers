@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Host-client participants now have read-only fingerprint atoms under `urn:cap:layers:admin:read`, and the participant set identifies their resources (ledger #4423).
+
 ## 0.14.4
 
 ### Upgrade from older versions

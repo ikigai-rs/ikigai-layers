@@ -1807,3 +1807,63 @@ fn the_name_question_is_keyed_and_leaves_the_roster_alone() {
         assert!(matches!(asked, Error::Unresolved(_)), "{unbound}: {asked}");
     }
 }
+
+#[test]
+fn participant_atoms_stay_live_through_enrollment() {
+    let edge = edge_with_solo();
+    let admin = cap(
+        &participant("brian"),
+        &[ikigai_layers::config::CAP_ADMIN_READ],
+    );
+    let host_atom = format!("urn:layers:participant:fingerprint:{GONK_FP}");
+    let before_repr = issue(&edge.kernel, Verb::Source, &host_atom, &[], &admin).unwrap();
+    assert_eq!(before_repr.expiry, ikigai_core::Expiry::Always);
+    let before = text(&before_repr);
+    let named_atom = "urn:layers:participant:name:new-enrollee";
+    assert!(matches!(
+        issue(&edge.kernel, Verb::Source, named_atom, &[], &admin),
+        Err(Error::NotFound(_))
+    ));
+    let pem = certificate("new-enrollee");
+    let fp = fingerprint_of_pem(&pem).unwrap();
+    let req = request(&edge, &pem).unwrap();
+    entitle(
+        &edge,
+        &signed(
+            &entitlement_body(&Grant {
+                fingerprint: &fp,
+                name: "new-enrollee",
+                request: Some(&req),
+                grants: TASKS,
+                supersedes: None,
+                expires: None,
+            }),
+            CONTROLLER_SEED,
+        ),
+    );
+    let after_repr = issue(&edge.kernel, Verb::Source, &host_atom, &[], &admin).unwrap();
+    assert_eq!(after_repr.expiry, ikigai_core::Expiry::Always);
+    assert_eq!(before, text(&after_repr));
+    let named = source(&edge.kernel, named_atom, &[], &admin);
+    assert!(triples(&named)
+        .iter()
+        .any(|t| t.subject.to_string() == format!("<{}>", participant("new-enrollee"))));
+    let listing: serde_json::Value = serde_json::from_str(&source(
+        &edge.kernel,
+        "urn:layers:participant",
+        &[("as", "application/json")],
+        &admin,
+    ))
+    .unwrap();
+    for row in listing["participants"].as_array().unwrap() {
+        let iri = row["participant"].as_str().unwrap();
+        let atom = row["resource"].as_str().unwrap();
+        let answer = source(&edge.kernel, atom, &[], &admin);
+        assert!(
+            triples(&answer)
+                .iter()
+                .any(|t| t.subject.to_string() == format!("<{iri}>")),
+            "{atom}: {answer}"
+        );
+    }
+}
