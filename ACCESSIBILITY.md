@@ -76,7 +76,10 @@ presentation has not been evaluated here.
   one ends with `…`.
 - **Feed answers** (`src/feeds/`): a feed layer's entries also come as Atom 1.0 XML
   (`as=application/atom+xml`), written from the SELECT's rows by a stylesheet (a missing title
-  is written `(untitled)`), its graph as RSS 2.0 (`as=application/rss+xml`), and its graph and scheme as JSON-LD and JSON. RSS uses the feed label as author unless the author opted in, and escapes plain text bodies for HTML readers.
+  is written `(untitled)`), its graph as RSS 2.0 (`as=application/rss+xml`), and its graph and scheme as JSON-LD and JSON. RSS uses the feed
+  label as author unless the author opted in, and escapes plain text bodies for HTML readers.
+  RSS, Atom and the graph carry the optional channel rights notice and license link. At startup,
+  an invalid notice or license IRI names the key and says how to correct or omit it.
 - **Refusals** (`src/endpoints.rs`, `src/channel.rs`, `src/tuplespace.rs`, `src/onboard/`):
   sentences that name the layer and the argument, such as ``cursor 9 is past layer `talk`'s last
   event, 4: … resynchronize from 0``, ``the cursor on layer `talk` is from feed epoch <epoch>,

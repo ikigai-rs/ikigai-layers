@@ -326,22 +326,38 @@ impl Endpoint for FeedSource {
     async fn invoke(&self, _inv: &Invocation<'_>) -> Result<Representation> {
         let def = &self.state.def;
         let layer = node(&layer_iri(&def.name));
-        let about = [
+        let mut about = vec![
             Triple::new(
                 layer.clone(),
                 node(rdf::RDF_TYPE),
                 node(&rdf::ik_feed_class()),
             ),
             Triple::new(
-                layer,
+                layer.clone(),
                 node(rdf::RDFS_LABEL),
                 Literal::new_simple_literal(def.label.as_deref().unwrap_or(&def.name)),
             ),
         ];
-        let mut text = rdf::to_turtle(about.iter());
-        if let Some(feed) = &def.feed {
-            text.push_str(&feed.scheme.turtle);
+        let feed = def
+            .feed
+            .as_ref()
+            .expect("FeedSource is bound only on feed layers");
+        if let Some(rights) = &feed.rights {
+            about.push(Triple::new(
+                layer.clone(),
+                node("http://purl.org/dc/elements/1.1/rights"),
+                Literal::new_simple_literal(rights.as_str()),
+            ));
         }
+        if let Some(license) = &feed.license {
+            about.push(Triple::new(
+                layer,
+                node("http://www.iana.org/assignments/relation/license"),
+                license.clone(),
+            ));
+        }
+        let mut text = rdf::to_turtle(about.iter());
+        text.push_str(&feed.scheme.turtle);
         {
             let channel = self.state.channel().read().expect("channel lock");
             for meta in channel.entries() {

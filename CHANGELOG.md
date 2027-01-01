@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Feed channels can set `rights` and `license` independently in the layer file for the graph, RSS and Atom (ledger #5046).
+
 ## 0.14.4
 
 ### Upgrade from older versions
