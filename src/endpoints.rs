@@ -381,15 +381,23 @@ enum Window {
     After { after: u64, limit: u64 },
     /// `last=`: the newest this many, in feed order.
     Last(u64),
+    /// `order=desc`, `before=` (default: past the newest) and `limit=`: the newest `limit`
+    /// entries before `before`, newest first (ledger #4741).
+    Before { before: Option<u64>, limit: u64 },
 }
 
 impl Window {
     /// The window's entries of `entries`, which are in feed order and already filtered.
     fn select<'a>(
         self,
-        entries: impl Iterator<Item = &'a channel::EntryMeta>,
+        entries: impl DoubleEndedIterator<Item = &'a channel::EntryMeta>,
     ) -> Vec<&'a channel::EntryMeta> {
         match self {
+            Window::Before { before, limit } => entries
+                .rev()
+                .filter(|m| before.is_none_or(|b| m.seq < b))
+                .take(limit as usize)
+                .collect(),
             Window::After { after, limit } => entries
                 .filter(|m| m.seq > after)
                 .take(limit as usize)
@@ -407,11 +415,107 @@ impl Window {
             }
         }
     }
+
+    /// The argument a reader continues with when the budget ends an answer early: `before=`
+    /// on a newest-first page, `after=` otherwise.
+    fn cursor(self) -> &'static str {
+        match self {
+            Window::Before { .. } => "before",
+            Window::After { .. } | Window::Last(_) => "after",
+        }
+    }
+
+    /// The predicate that carries that cursor in the answer.
+    fn cursor_predicate(self) -> String {
+        match self {
+            Window::Before { .. } => rdf::layers_continue_before(),
+            Window::After { .. } | Window::Last(_) => rdf::layers_continue_after(),
+        }
+    }
+
+    /// The window's arguments, in one form, for a shared read's normalized request: only
+    /// those that differ from the defaults.
+    fn args(self) -> Vec<(&'static str, String)> {
+        let mut args = Vec::new();
+        match self {
+            Window::After { after, limit } => {
+                if after != 0 {
+                    args.push(("after", after.to_string()));
+                }
+                if limit != DEFAULT_LIMIT {
+                    args.push(("limit", limit.to_string()));
+                }
+            }
+            Window::Last(n) => args.push(("last", n.to_string())),
+            Window::Before { before, limit } => {
+                args.push(("order", "desc".to_string()));
+                if let Some(before) = before {
+                    args.push(("before", before.to_string()));
+                }
+                if limit != DEFAULT_LIMIT {
+                    args.push(("limit", limit.to_string()));
+                }
+            }
+        }
+        args
+    }
 }
 
 /// `after=`, `limit=` and `last=`, checked. `last=` stands alone: with `after=` or `limit=`
 /// it is refused, naming both, rather than one quietly winning.
 fn page_of(inv: &Invocation<'_>) -> Result<Window> {
+    let before = optional_u64(inv, "before")?;
+    match optional_str(inv, "order")?.unwrap_or("asc") {
+        "asc" => {
+            if before.is_some() {
+                return Err(Error::InvalidArgument {
+                    name: "before".into(),
+                    detail: "before= pages newest first: give it with order=desc, or page \
+                             forward with after="
+                        .into(),
+                });
+            }
+        }
+        "desc" => {
+            for other in ["after", "last"] {
+                if inv.request.args.contains_key(other) {
+                    return Err(Error::InvalidArgument {
+                        name: "order".into(),
+                        detail: format!(
+                            "order=desc and {other}= are both given: order=desc answers the \
+                             newest entries first, before= a sequence number with limit=; \
+                             {other}= reads in feed order; give one or the other"
+                        ),
+                    });
+                }
+            }
+            if before == Some(0) {
+                // Nothing is below the first ik:seq: an empty page would read as "the layer
+                // is empty", so it is refused, as limit=0 is.
+                return Err(Error::InvalidArgument {
+                    name: "before".into(),
+                    detail: "0 is below every ik:seq, the first of which is 1: give before= a \
+                             sequence number of 1 or more, or leave it out to start from the \
+                             newest"
+                        .into(),
+                });
+            }
+            let limit = optional_u64(inv, "limit")?.unwrap_or(DEFAULT_LIMIT);
+            if limit == 0 || limit > MAX_LIMIT {
+                return Err(Error::InvalidArgument {
+                    name: "limit".into(),
+                    detail: format!("{limit} is outside 1..={MAX_LIMIT}; page with before="),
+                });
+            }
+            return Ok(Window::Before { before, limit });
+        }
+        other => {
+            return Err(Error::InvalidArgument {
+                name: "order".into(),
+                detail: format!("`{other}` is not one of asc, desc"),
+            })
+        }
+    }
     let Some(last) = optional_u64(inv, "last")? else {
         let (after, limit) = forward_page(inv)?;
         return Ok(Window::After { after, limit });
@@ -451,6 +555,7 @@ struct Fitted<T> {
 /// size, since no answer could hold it.
 fn fit<T>(
     layer: &str,
+    cursor: &str,
     page: &[&channel::EntryMeta],
     budget: usize,
     mut render: impl FnMut(&channel::EntryMeta) -> Result<T>,
@@ -471,7 +576,7 @@ fn fit<T>(
                     detail: format!(
                         "entry <{}> (ik:seq {}) of layer `{layer}` is {bytes} bytes, more than \
                          this host's entries budget of {budget} bytes, so no entries answer can \
-                         hold it whole: read it alone at <{}>, then continue with after={}",
+                         hold it whole: read it alone at <{}>, then continue with {cursor}={}",
                         meta.iri, meta.seq, meta.iri, meta.seq
                     ),
                 }),
@@ -488,13 +593,140 @@ fn fit<T>(
 
 /// What an answer the budget ended early says, first, for a person reading it: a Turtle
 /// comment, then the same as a triple about the resource read, for a program.
-fn continue_note(target: &str, budget: usize, after: u64) -> String {
+fn continue_note(target: &str, budget: usize, window: Window, at: u64) -> String {
     format!(
-        "# Truncated: the next entry would pass this host's entries budget of {budget} bytes. \
-         Continue with after={after}.\n<{target}> <{}> \"{after}\"^^<{}> .\n",
-        rdf::layers_continue_after(),
+        "{}<{target}> <{}> \"{at}\"^^<{}> .\n",
+        truncation_comment(budget, window, at),
+        window.cursor_predicate(),
         rdf::XSD_INTEGER
     )
+}
+
+/// The Turtle comment line of [`continue_note`], alone, for an answer written from triples.
+fn truncation_comment(budget: usize, window: Window, at: u64) -> String {
+    format!(
+        "# Truncated: the next entry would pass this host's entries budget of {budget} bytes. \
+         Continue with {}={at}.\n",
+        window.cursor()
+    )
+}
+
+/// `triples`' size as N-Triples, one line each: what a metadata answer's budget counts, no
+/// shorter for the prefixes the whole answer shares.
+fn n_triples_len(triples: &[Triple]) -> usize {
+    triples.iter().map(|t| t.to_string().len() + 3).sum()
+}
+
+/// `omit=body`, checked: an entries answer without the entries' bodies (ledger #4741).
+fn omit_body(inv: &Invocation<'_>) -> Result<bool> {
+    match optional_str(inv, "omit")? {
+        None => Ok(false),
+        Some("body") => Ok(true),
+        Some(other) => Err(Error::InvalidArgument {
+            name: "omit".into(),
+            detail: format!("`{other}` is not one of body"),
+        }),
+    }
+}
+
+/// An entry's metadata as triples about its IRI: `ik:seq`, `prov:wasAttributedTo`,
+/// `dcterms:created` and `ik:inReplyTo`. With its `stored` Turtle (the `omit=body` answer,
+/// ledger #4741) also its `rdf:type`s, `ik:supersedes`, its `dcterms:title` when it has one,
+/// and `layers:entryBytes`, the stored Turtle's length: everything but the body.
+fn entry_metadata_triples(entry: &channel::EntryMeta, stored: Option<&str>) -> Result<Vec<Triple>> {
+    let subject = node(&entry.iri);
+    let integer = node(rdf::XSD_INTEGER);
+    let mut triples = vec![
+        Triple::new(
+            subject.clone(),
+            node(&rdf::ik_seq()),
+            Literal::new_typed_literal(entry.seq.to_string(), integer.clone()),
+        ),
+        Triple::new(
+            subject.clone(),
+            node(rdf::PROV_ATTRIBUTED),
+            node(&entry.author),
+        ),
+        Triple::new(
+            subject.clone(),
+            node(rdf::DCT_CREATED),
+            Literal::new_typed_literal(&entry.created, node(rdf::XSD_DATE_TIME)),
+        ),
+    ];
+    let in_reply_to = node(&rdf::ik_in_reply_to());
+    triples.extend(
+        entry
+            .in_reply_to
+            .iter()
+            .map(|target| Triple::new(subject.clone(), in_reply_to.clone(), node(target))),
+    );
+    let Some(stored) = stored else {
+        return Ok(triples);
+    };
+    let rdf_type = node(rdf::RDF_TYPE);
+    triples.extend(
+        entry
+            .types
+            .iter()
+            .map(|class| Triple::new(subject.clone(), rdf_type.clone(), node(class))),
+    );
+    let supersedes = node(&rdf::ik_supersedes());
+    triples.extend(
+        entry
+            .supersedes
+            .iter()
+            .map(|target| Triple::new(subject.clone(), supersedes.clone(), node(target))),
+    );
+    let title = node(rdf::DCT_TITLE);
+    triples.extend(
+        rdf::parse_turtle(stored)
+            .map_err(|e| Error::Endpoint(format!("entry <{}>: {e}", entry.iri)))?
+            .into_iter()
+            .filter(|t| t.predicate == title && rdf::subject_iri(&t.subject) == Some(&entry.iri)),
+    );
+    triples.push(Triple::new(
+        subject,
+        node(&rdf::layers_entry_bytes()),
+        Literal::new_typed_literal(stored.len().to_string(), integer),
+    ));
+    Ok(triples)
+}
+
+/// `order=` on an entry list (ledger #4741): `asc`, feed order, as every reader before it
+/// read, or `desc`, newest first, paged with `before=`.
+fn order_spec() -> ArgSpec {
+    ArgSpec::new("order")
+        .summary(
+            "asc answers in feed order (after= pages forward); desc answers the newest entries \
+             first, paged with before=; desc is not with after= or last=",
+        )
+        .class(xsd("string"))
+        .one_of(["asc", "desc"])
+        .default_value("asc")
+}
+
+/// `before=` on an entry list, with `order=desc` (ledger #4741).
+fn before_spec() -> ArgSpec {
+    ArgSpec::new("before")
+        .summary(
+            "with order=desc: answer entries before this ik:seq, newest first (default: from \
+             the newest); page back with the last ik:seq received",
+        )
+        .class(xsd("nonNegativeInteger"))
+        .optional()
+}
+
+/// `omit=body` on an entry list (ledger #4741).
+fn omit_spec() -> ArgSpec {
+    ArgSpec::new("omit")
+        .summary(
+            "body: answer each entry's IRI, ik:seq, author, time, types, title, reply and \
+             supersede links and its layers:entryBytes, but not its body; read an entry whole at \
+             its IRI",
+        )
+        .class(xsd("string"))
+        .one_of(["body"])
+        .optional()
 }
 
 /// `after=` on an entry list. Its default (0) is stated, not declared: a declared default is
@@ -1043,6 +1275,15 @@ impl LayerEndpoint {
                 let concepts = self.concepts(inv)?;
                 let from = self.author_filter(inv)?;
                 let class = optional_str(inv, "type")?;
+                if asked == ATOM && (matches!(window, Window::Before { .. }) || omit_body(inv)?) {
+                    return Err(Error::InvalidArgument {
+                        name: "as".into(),
+                        detail: format!(
+                            "{ATOM} answers in feed order with each entry whole; order=desc and \
+                             omit=body are for the graph faces, {TURTLE} and {JSON_LD}"
+                        ),
+                    });
+                }
                 if asked == ATOM && (from.is_some() || class.is_some()) {
                     return Err(Error::InvalidArgument {
                         name: "as".into(),
@@ -1055,16 +1296,11 @@ impl LayerEndpoint {
                 if asked != TURTLE {
                     arg(&mut request, "as", asked.to_string());
                 }
-                match window {
-                    Window::After { after, limit } => {
-                        if after != 0 {
-                            arg(&mut request, "after", after.to_string());
-                        }
-                        if limit != DEFAULT_LIMIT {
-                            arg(&mut request, "limit", limit.to_string());
-                        }
-                    }
-                    Window::Last(n) => arg(&mut request, "last", n.to_string()),
+                for (name, value) in window.args() {
+                    arg(&mut request, name, value);
+                }
+                if omit_body(inv)? {
+                    arg(&mut request, "omit", "body".to_string());
                 }
                 if !concepts.is_empty() {
                     arg(&mut request, "concept", concepts.join(","));
@@ -1091,16 +1327,11 @@ impl LayerEndpoint {
                 if asked != TURTLE {
                     arg(&mut request, "as", asked.to_string());
                 }
-                match window {
-                    Window::After { after, limit } => {
-                        if after != 0 {
-                            arg(&mut request, "after", after.to_string());
-                        }
-                        if limit != DEFAULT_LIMIT {
-                            arg(&mut request, "limit", limit.to_string());
-                        }
-                    }
-                    Window::Last(n) => arg(&mut request, "last", n.to_string()),
+                for (name, value) in window.args() {
+                    arg(&mut request, name, value);
+                }
+                if omit_body(inv)? {
+                    arg(&mut request, "omit", "body".to_string());
                 }
             }
             Action::Latest => {
@@ -1149,7 +1380,7 @@ impl LayerEndpoint {
                     (after, limit)
                 }
                 Window::After { after, .. } => (after, u64::MAX),
-                Window::Last(_) => (0, u64::MAX),
+                Window::Last(_) | Window::Before { .. } => (0, u64::MAX),
             };
             let rows = self
                 .select(
@@ -1194,6 +1425,7 @@ impl LayerEndpoint {
                 Some(budget) => {
                     let fitted = fit(
                         self.layer(),
+                        window.cursor(),
                         &page,
                         budget,
                         |meta| {
@@ -1223,7 +1455,8 @@ impl LayerEndpoint {
         if let (Some(after), Some(budget)) = (continue_after, budget) {
             let note = format!(
                 "<!-- Truncated: the next entry would pass this host's entries budget of \
-                 {budget} bytes. Continue with after={after}. -->\n"
+                 {budget} bytes. Continue with {}={after}. -->\n",
+                window.cursor()
             );
             let at = match atom.strip_prefix("<?xml") {
                 Some(rest) => rest.find("?>").map_or(0, |end| end + "<?xml?>".len()),
@@ -1814,12 +2047,16 @@ impl LayerEndpoint {
     ) -> Result<Representation> {
         let as_ld = face(inv, &GRAPH_FACES)? == JSON_LD;
         let window = self.page(inv)?;
+        if omit_body(inv)? {
+            return self.entries_without_bodies(inv, window, as_ld, keep).await;
+        }
         let budget = self.host().entries_budget().unwrap_or(usize::MAX);
         let fitted = {
             let channel = self.state.channel().read().expect("channel lock");
             let page = window.select(channel.entries().iter().filter(|m| keep(m)));
             fit(
                 self.layer(),
+                window.cursor(),
                 &page,
                 budget,
                 |meta| channel.turtle(meta).map_err(Error::Endpoint),
@@ -1827,11 +2064,61 @@ impl LayerEndpoint {
             )?
         };
         let mut text = match fitted.continue_after {
-            Some(after) => continue_note(inv.request.target.as_str(), budget, after),
+            Some(at) => continue_note(inv.request.target.as_str(), budget, window, at),
             None => String::new(),
         };
         for (_, entry) in &fitted.kept {
             text.push_str(entry);
+        }
+        Ok(self
+            .graph_face(text, as_ld)
+            .await?
+            .cacheable()
+            .depends_on(self.say_thread())
+            .depends_on(self.changed_thread()))
+    }
+
+    /// `omit=body` (ledger #4741): each kept entry's metadata triples, collected and written
+    /// once, as [`Self::entry_metadata`] writes its own, so the prefixes are not repeated per
+    /// entry; the budget counts each entry's triples as N-Triples, as there.
+    async fn entries_without_bodies(
+        &self,
+        inv: &Invocation<'_>,
+        window: Window,
+        as_ld: bool,
+        keep: impl Fn(&channel::EntryMeta) -> bool,
+    ) -> Result<Representation> {
+        let budget = self.host().entries_budget().unwrap_or(usize::MAX);
+        let fitted = {
+            let channel = self.state.channel().read().expect("channel lock");
+            let page = window.select(channel.entries().iter().filter(|m| keep(m)));
+            fit(
+                self.layer(),
+                window.cursor(),
+                &page,
+                budget,
+                |meta| {
+                    let stored = channel.turtle(meta).map_err(Error::Endpoint)?;
+                    let triples = entry_metadata_triples(meta, Some(&stored))?;
+                    Ok((n_triples_len(&triples), triples))
+                },
+                |(size, _)| *size,
+            )?
+        };
+        let mut triples: Vec<Triple> = Vec::new();
+        if let Some(at) = fitted.continue_after {
+            triples.push(Triple::new(
+                node(inv.request.target.as_str()),
+                node(&window.cursor_predicate()),
+                Literal::new_typed_literal(at.to_string(), node(rdf::XSD_INTEGER)),
+            ));
+        }
+        for (_, (_, entry)) in fitted.kept {
+            triples.extend(entry);
+        }
+        let mut text = rdf::to_turtle(&triples);
+        if let Some(at) = fitted.continue_after {
+            text.insert_str(0, &truncation_comment(budget, window, at));
         }
         Ok(self
             .graph_face(text, as_ld)
@@ -1858,50 +2145,29 @@ impl LayerEndpoint {
         let as_ld = face(inv, &GRAPH_FACES)? == JSON_LD;
         let window = self.page(inv)?;
         let budget = self.host().entries_budget().unwrap_or(usize::MAX);
-        let seq = node(&rdf::ik_seq());
-        let attributed_to = node(rdf::PROV_ATTRIBUTED);
-        let created = node(rdf::DCT_CREATED);
-        let in_reply_to = node(&rdf::ik_in_reply_to());
         let integer = node(rdf::XSD_INTEGER);
-        let date_time = node(rdf::XSD_DATE_TIME);
         let metadata = |entry: &channel::EntryMeta| {
-            let subject = node(&entry.iri);
-            let mut triples = vec![
-                Triple::new(
-                    subject.clone(),
-                    seq.clone(),
-                    Literal::new_typed_literal(entry.seq.to_string(), integer.clone()),
-                ),
-                Triple::new(subject.clone(), attributed_to.clone(), node(&entry.author)),
-                Triple::new(
-                    subject.clone(),
-                    created.clone(),
-                    Literal::new_typed_literal(&entry.created, date_time.clone()),
-                ),
-            ];
-            triples.extend(
-                entry
-                    .in_reply_to
-                    .iter()
-                    .map(|target| Triple::new(subject.clone(), in_reply_to.clone(), node(target))),
-            );
-            // As N-Triples, one line each: no shorter for the prefixes the whole answer shares.
-            let size = triples
-                .iter()
-                .map(|t| t.to_string().len() + 3)
-                .sum::<usize>();
+            let triples = entry_metadata_triples(entry, None)?;
+            let size = n_triples_len(&triples);
             Ok((triples, size))
         };
         let fitted = {
             let channel = self.state.channel().read().expect("channel lock");
             let page = window.select(channel.entries().iter());
-            fit(self.layer(), &page, budget, metadata, |(_, size)| *size)?
+            fit(
+                self.layer(),
+                window.cursor(),
+                &page,
+                budget,
+                metadata,
+                |(_, size)| *size,
+            )?
         };
         let mut triples: Vec<Triple> = Vec::new();
         if let Some(after) = fitted.continue_after {
             triples.push(Triple::new(
                 node(inv.request.target.as_str()),
-                node(&rdf::layers_continue_after()),
+                node(&window.cursor_predicate()),
                 Literal::new_typed_literal(after.to_string(), integer.clone()),
             ));
         }
@@ -1914,13 +2180,7 @@ impl LayerEndpoint {
         } else {
             let mut text = rdf::to_turtle(&triples);
             if let Some(after) = fitted.continue_after {
-                text.insert_str(
-                    0,
-                    &format!(
-                        "# Truncated: the next entry would pass this host's entries budget of \
-                         {budget} bytes. Continue with after={after}.\n"
-                    ),
-                );
+                text.insert_str(0, &truncation_comment(budget, window, after));
             }
             turtle(text)
         };
@@ -3548,6 +3808,11 @@ impl Endpoint for LayerEndpoint {
                 .input(last_spec())
                 .group(InputGroup::at_most_one(["after", "last"]))
                 .group(InputGroup::at_most_one(["last", "limit"]))
+                .input(order_spec())
+                .input(before_spec())
+                .group(InputGroup::at_most_one(["after", "before"]))
+                .group(InputGroup::at_most_one(["last", "before"]))
+                .input(omit_spec())
                 .input(as_spec(&FEED_ENTRY_FACES))
                 .output(TURTLE)
                 .output(JSON_LD)
@@ -3578,6 +3843,11 @@ impl Endpoint for LayerEndpoint {
                 .input(last_spec())
                 .group(InputGroup::at_most_one(["after", "last"]))
                 .group(InputGroup::at_most_one(["last", "limit"]))
+                .input(order_spec())
+                .input(before_spec())
+                .group(InputGroup::at_most_one(["after", "before"]))
+                .group(InputGroup::at_most_one(["last", "before"]))
+                .input(omit_spec())
                 .input(as_spec(&GRAPH_FACES))
                 .output(TURTLE)
                 .output(JSON_LD),
@@ -3594,6 +3864,10 @@ impl Endpoint for LayerEndpoint {
                 .input(last_spec())
                 .group(InputGroup::at_most_one(["after", "last"]))
                 .group(InputGroup::at_most_one(["last", "limit"]))
+                .input(order_spec())
+                .input(before_spec())
+                .group(InputGroup::at_most_one(["after", "before"]))
+                .group(InputGroup::at_most_one(["last", "before"]))
                 .input(as_spec(&GRAPH_FACES))
                 .output(TURTLE)
                 .output(JSON_LD),
@@ -3634,6 +3908,11 @@ impl Endpoint for LayerEndpoint {
                 .input(last_spec())
                 .group(InputGroup::at_most_one(["after", "last"]))
                 .group(InputGroup::at_most_one(["last", "limit"]))
+                .input(order_spec())
+                .input(before_spec())
+                .group(InputGroup::at_most_one(["after", "before"]))
+                .group(InputGroup::at_most_one(["last", "before"]))
+                .input(omit_spec())
                 .input(as_spec(&GRAPH_FACES))
                 .output(TURTLE)
                 .output(JSON_LD),

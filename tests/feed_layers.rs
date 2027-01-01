@@ -1335,3 +1335,151 @@ fn rss_orders_same_timestamp_by_sequence() {
     assert!(positions.windows(2).all(|p| p[0] < p[1]), "{xml}");
     assert_eq!(xml.matches("10 Oct 2026 00:00:00 +0000").count(), 3);
 }
+
+/// The `ik:seq`s of a Turtle answer, in the order it gives them.
+fn seqs_of(turtle: &str) -> Vec<u64> {
+    let seq = format!("{IK}seq");
+    triples(turtle)
+        .iter()
+        .filter(|t| t.predicate.as_str() == seq)
+        .map(|t| match &t.object {
+            oxrdf::Term::Literal(l) => l.value().parse().unwrap(),
+            other => panic!("{other}"),
+        })
+        .collect()
+}
+
+/// A feed's shared read keeps `order=desc`, `limit=` and `before=` (ledger #4741): two pages
+/// newest first, the second starting below the first, in the graph faces, with and without a
+/// concept, for two readers sharing one computation per page.
+#[test]
+fn a_feed_pages_newest_first_with_before_across_a_page_boundary() {
+    let f = feed_fixture();
+    let said: Vec<String> = (1..=5)
+        .map(|i| publish(&f, &format!("Entry {i}"), &[RELEASE]))
+        .collect();
+    for concept in [vec![], vec![("concept", RELEASE)]] {
+        let page = |more: &[(&str, &str)], who: &str| {
+            let mut args = concept.clone();
+            args.extend_from_slice(more);
+            source(&f.kernel, ENTRIES, &args, &reader(who))
+        };
+        let first = page(&[("order", "desc"), ("limit", "2")], "bobby");
+        assert_eq!(seqs_of(&first), [5, 4], "{first}");
+        assert_eq!(first, page(&[("order", "desc"), ("limit", "2")], "chris"));
+        let second = page(
+            &[("order", "desc"), ("before", "4"), ("limit", "2")],
+            "chris",
+        );
+        assert_eq!(seqs_of(&second), [3, 2], "{second}");
+        assert!(second.contains(&said[2]) && !second.contains(&said[4]));
+        let third = page(
+            &[("order", "desc"), ("before", "2"), ("limit", "2")],
+            "bobby",
+        );
+        assert_eq!(seqs_of(&third), [1], "{third}");
+        let ld = page(
+            &[
+                ("order", "desc"),
+                ("before", "4"),
+                ("limit", "2"),
+                ("as", "application/ld+json"),
+            ],
+            "bobby",
+        );
+        assert!(
+            ld.find(&said[2]).unwrap() < ld.find(&said[1]).unwrap(),
+            "{ld}"
+        );
+        assert!(!ld.contains(&said[3]) && !ld.contains(&said[4]), "{ld}");
+    }
+}
+
+/// A feed's shared read keeps `omit=body`: every entry's metadata and title, and no body
+/// text, in Turtle and in JSON-LD, with and without a concept and newest first.
+#[test]
+fn a_feed_answers_omit_body_without_any_body_text() {
+    let f = feed_fixture();
+    let said: Vec<String> = (1..=3)
+        .map(|i| publish(&f, &format!("Entry {i}"), &[RELEASE]))
+        .collect();
+    let entry_bytes = "https://ikigai-rs.dev/ns/layers#entryBytes";
+    for concept in [vec![], vec![("concept", RELEASE)]] {
+        for order in ["asc", "desc"] {
+            let mut args = concept.clone();
+            args.extend([("omit", "body"), ("order", order)]);
+            let listed = source(&f.kernel, ENTRIES, &args, &reader("bobby"));
+            assert!(!listed.contains("About "), "{listed}");
+            assert!(!listed.contains(&format!("{IK}body")), "{listed}");
+            let expected: Vec<u64> = if order == "asc" {
+                vec![1, 2, 3]
+            } else {
+                vec![3, 2, 1]
+            };
+            assert_eq!(seqs_of(&listed), expected, "{listed}");
+            let t = triples(&listed);
+            for (i, iri) in said.iter().enumerate() {
+                let about = |p: &str| {
+                    t.iter()
+                        .filter(|t| t.subject.to_string() == format!("<{iri}>"))
+                        .filter(|t| t.predicate.as_str() == p)
+                        .count()
+                };
+                assert_eq!(about("http://purl.org/dc/terms/title"), 1, "{listed}");
+                assert_eq!(about(entry_bytes), 1, "{listed}");
+                assert!(listed.contains(&format!("Entry {}", i + 1)), "{listed}");
+            }
+            args.push(("as", "application/ld+json"));
+            let ld = source(&f.kernel, ENTRIES, &args, &reader("chris"));
+            assert!(!ld.contains("About "), "{ld}");
+            // The context names `body`; the graph uses no such key.
+            let graph = &ld[ld.find("\"@graph\"").expect("a @graph")..];
+            assert!(!graph.contains("\"body\""), "{ld}");
+            assert_eq!(graph.matches("\"entryBytes\"").count(), 3, "{ld}");
+            assert!(graph.contains("\"title\":\"Entry 2\""), "{ld}");
+        }
+    }
+    // The bodies are still there for a whole read.
+    let whole = source(&f.kernel, ENTRIES, &[], &reader("bobby"));
+    assert!(whole.contains("About Entry 1."), "{whole}");
+}
+
+/// Atom answers in feed order with each entry whole: `order=desc` and `omit=body` with it are
+/// refused, naming `as`, with or without a concept.
+#[test]
+fn atom_with_order_desc_or_omit_body_is_refused_naming_as() {
+    let f = feed_fixture();
+    publish(&f, "Only", &[RELEASE]);
+    for concept in [vec![], vec![("concept", RELEASE)]] {
+        for extra in [
+            vec![("order", "desc")],
+            vec![("order", "desc"), ("before", "2")],
+            vec![("omit", "body")],
+        ] {
+            let mut args = concept.clone();
+            args.extend(extra.iter().copied());
+            args.push(("as", "application/atom+xml"));
+            match issue(&f.kernel, Verb::Source, ENTRIES, &args, &reader("bobby")) {
+                Err(Error::InvalidArgument { name, detail }) => {
+                    assert_eq!(name, "as", "{args:?}");
+                    assert_eq!(
+                        detail,
+                        "application/atom+xml answers in feed order with each entry whole; \
+                         order=desc and omit=body are for the graph faces, text/turtle and \
+                         application/ld+json",
+                        "{args:?}"
+                    );
+                }
+                other => panic!("{args:?}: expected a refusal, got {other:?}"),
+            }
+        }
+    }
+    // order=asc is feed order, which Atom answers.
+    let atom = source(
+        &f.kernel,
+        ENTRIES,
+        &[("order", "asc"), ("as", "application/atom+xml")],
+        &reader("bobby"),
+    );
+    assert_eq!(atom.matches("<entry>").count(), 1, "{atom}");
+}

@@ -53,6 +53,20 @@ presentation has not been evaluated here.
   budget of 6144 bytes, so no entries answer of layer `example` could hold it: send a smaller
   entry (the host stores newlines, quotes and control characters in literals escaped, which can
   grow them several times, and writes full IRIs in place of your prefixes)``.
+- **Newest first and bodyless lists** (`src/endpoints.rs`, ledger #4741): with `order=desc`
+  the truncation note ends ``Continue with before=37.`` and the cursor is the
+  `layers:continueBefore` triple (JSON-LD `continueBefore`). `omit=body` answers each entry's
+  metadata and `layers:entryBytes` (JSON-LD `entryBytes`) in the same Turtle and JSON-LD faces.
+  Refusals, each `invalid-argument` naming the argument: ``before= pages newest first: give it
+  with order=desc, or page forward with after=``; ``order=desc and after= are both given:
+  order=desc answers the newest entries first, before= a sequence number with limit=; after=
+  reads in feed order; give one or the other`` (the same naming `last=`); ``0 is outside
+  1..=1000; page with before=``; on `before=0`, ``0 is below every ik:seq, the first of which
+  is 1: give before= a sequence number of 1 or more, or leave it out to start from the
+  newest``, so an empty page never reads as an empty layer; ``` `sideways` is not one of asc,
+  desc ```; and, on Atom,
+  ``application/atom+xml answers in feed order with each entry whole; order=desc and omit=body
+  are for the graph faces, text/turtle and application/ld+json``.
 - **Nesting refusals** (`src/channel.rs`, ledger #5512): `say` and `out` refuse, as
   `invalid-argument` on `content`, JSON-LD that nests objects and arrays more than 64 deep
   (``this JSON-LD nests JSON objects and arrays deeper than 64 (MAX_JSON_NESTING): … Real
@@ -246,6 +260,7 @@ above; they describe code inspection, not a user evaluation.
 | Size once stored refusals | Pass | Added 2026-12-31 and repeated by CI: `tests/parsed_max.rs::a_write_is_stored_within_the_maximum_and_not_one_byte_past_it` checks both sizes, the noun ("entry" or "tuple") and "send a smaller"; `the_smaller_of_the_budget_and_the_maximum_applies` checks which of the two bounds the sentence names. Cargo/rustc 1.100.1. Checks wording, not how a client presents it. |
 | Shapes refusal length | Pass | Added 2026-12-31 and repeated by CI: `tests/parsed_max.rs::a_shapes_refusal_is_short_however_long_the_names_are` checks the whole refusal's length. Cargo/rustc 1.100.1. Checks length, not user comprehension. |
 | Entries truncation note and paging refusals | Pass | Added 2026-12-05 (ledger #4749) and repeated by CI: `tests/entries_window.rs` pins the Turtle note's exact sentence and its `layers:continueAfter` triple, the JSON-LD `continueAfter` node, the metadata note, the `last=` refusals naming both arguments and the `over-budget` refusal's exact sentence (entry, size, budget, what to do); `tests/feed_layers.rs::the_byte_budget_ends_a_feed_answer_in_every_face_and_says_where_to_continue` pins the Atom comment; `a_budget_below_the_largest_entry_max_and_the_overhead_is_refused_at_load_naming_both` and `with_a_budget_say_refuses_an_entry_whose_stored_form_would_pass_it` pin the load and write refusals' values. Cargo/rustc 1.100.1. Checks wording and placement, not how a client presents it. |
+| Newest-first note and paging refusals | Pass | Added 2027-01-01 (ledger #4741) and repeated by CI: `tests/entries_order.rs::the_budget_ends_a_newest_first_page_with_a_before_cursor` pins the note's exact sentence and its `layers:continueBefore` triple; `order_before_and_omit_are_refused_where_they_mean_nothing` checks each refusal names its argument and pins the `limit=` sentence; `omit_body_answers_the_metadata_and_no_body_text` checks the Turtle and JSON-LD faces. Cargo/rustc 1.100.1. Checks wording and placement, not how a client presents it. |
 | Machine-readable alternatives | Pass | `tests/json.rs`: write answers, entry and graph JSON-LD, tuple and receipt JSON, unknown faces and `every_json_face_is_declared`; join and feed-layer suites cover their own faces. These are representation checks, not an evaluation of any client's accessible presentation. |
 | Binary line labels, help streams and exit routing | Pass | `git show 92e37d7:src/bin/ikigai-layers.rs`: inspected `run`, `main`, `grants` and `onboard_setup` for labels, help on stdout, errors on stderr and exit codes. Source review only; no manual terminal usability pass. |
 | Binary color and terminal control sequences | Pass | `git show 92e37d7:src/bin/ikigai-layers.rs`: inspected output calls and string literals; no color or terminal control sequences added by the binary. Does not cover arbitrary supplied paths or a terminal's rendering. |
@@ -323,3 +338,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-la
 | 2026-12-22 | Enrollment and public join rate refusals give the wait in milliseconds. HTTP doors also give whole seconds in `Retry-After`. |
 | 2026-12-22 | RSS feed face: escaped body text, author opt-in, and the newest 100 entries. |
 | 2026-12-31 | The refusals of a write that comes to more than the layer allows once parsed or once stored; each violation in a shapes refusal is cut to 500 characters. |
+| 2027-01-01 | Entries newest first (`order=desc`, `before=`) and without bodies (`omit=body`): the `before=` truncation note and cursor, `entryBytes`, and the refusals of `before=` (and of `before=0`), `order=` and `omit=` where they mean nothing. |

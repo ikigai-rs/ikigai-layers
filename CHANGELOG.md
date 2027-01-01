@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.14.5
+
+### Upgrade from older versions
+
+Nothing stored changes, and no configuration needs an edit. Every argument is new and
+optional; a read without them answers the same data as before, and an `after=` cursor a reader
+holds keeps working (`tests/entries_order.rs::a_cursor_a_reader_holds_keeps_working`). One
+thing every reader sees changes: the `@context` of every compacted JSON-LD answer gains two
+terms, `entryBytes` and `continueBefore`, from the host's stamp context. The data is the same;
+a reader that compares those answers byte for byte, or caches them by content, sees them
+change once.
+
+A layer's own context wins over the host's terms. A layer that defines `byteSize` (layers
+that carry files commonly do) keeps its meaning, and the entry's size still crosses as
+`entryBytes` (`tests/entries_order.rs::a_layer_term_byte_size_keeps_its_meaning_and_entry_bytes_is_answered`).
+
+### Added
+
+- `order=desc` with `before=` on `entries`, `entry-metadata` and `graph:{slug}`: the newest
+  entries first, paged back by `ik:seq` (ledger #4741). With a byte budget, such an answer cut
+  early continues with `before=`, said as `layers:continueBefore`.
+- `omit=body` on `entries` and `graph:{slug}`: each entry's metadata, title, links and
+  `layers:entryBytes`, without its body, under the layer's read capability.
+- The head is `entries order=desc limit=1 omit=body` (or `entry-metadata last=1`): documented,
+  with no new resource.
+- The JSON-LD stamp context names `entryBytes` and `continueBefore`.
+- In Turtle, an `omit=body` answer writes its prefixes once for the whole answer, not once per
+  entry, and its byte budget counts each entry's triples as N-Triples, as `entry-metadata`
+  does: 1,000 entries answer in 244,240 bytes, down from 588,893 with a prefix header per entry
+  (`tests/entries_order.rs::omit_body_turtle_writes_each_prefix_once`).
+- `before=0` is refused as `invalid-argument` naming `before`, as `limit=0` is: nothing is
+  below the first `ik:seq`, and an empty page would read as an empty layer.
+
 ## 0.14.4
 
 ### Upgrade from older versions
