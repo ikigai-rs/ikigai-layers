@@ -44,6 +44,8 @@ Layers are inspired by Daniel Suarez's novel *Daemon*
 | `urn:layer:{layer}:shapes` | Source | the closed admission shapes | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:graph` | Source | a feed's entries in ikigai-feed's RDF form, with its scheme ([Feeds](#feeds)) | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:scheme` | Source | a feed's SKOS concept scheme ([Feeds](#feeds)) | `urn:cap:layer:read:{layer}` |
+| `urn:layer:{layer}:publication` | Source | a feed as a `site.standard.publication` record, to look at; needs the feed's `url` ([Feeds](#feeds)) | `urn:cap:layer:read:{layer}` |
+| `urn:layer:{layer}:entry:{id}:document` | Source | a feed entry as a `site.standard.document` record, to look at; needs the feed's `url` ([Feeds](#feeds)) | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:context` | Source | the egress context (JSON-LD, no `@vocab`) | `urn:cap:layer:read:{layer}` |
 | `urn:layer:{layer}:say` | Sink | append one entry; answers its IRI | `urn:cap:layer:say:{layer}` |
 | `urn:layer:{layer}:entries` | Source | entries `after=` a sequence or the `last=` few, `from=` a participant, `type=` a class ([Reading the newest entries](#reading-the-newest-entries-and-the-byte-budget)) | `urn:cap:layer:read:{layer}` |
@@ -361,6 +363,9 @@ context    = "msg.context.jsonld"
 feed       = true                   # read-only for everyone but its publishers
 publishers = ["brian"]              # required, at least one: manifest names or full IRIs
 public_authors = { brian = "Brian" } # optional: opted-in public names
+rights     = "© 2027 Example"       # optional: channel rights notice
+license    = "https://creativecommons.org/licenses/by/4.0/" # optional: absolute IRI
+url        = "https://example.org/news" # optional: the feed's public https address
 scheme     = "releases.scheme.ttl"  # required: one skos:ConceptScheme, with its concepts
 public     = true                   # optional, default false: advertised for joining
 shared     = ["audience"]           # the isolation rule is unchanged
@@ -369,9 +374,13 @@ shared     = ["audience"]           # the isolation rule is unchanged
 The operator records a name in `public_authors` only after that author opts in; without it,
 the feed's label is the author.
 
-`feed` is a channel's option only, and `publishers`, `public_authors`, `scheme` and `public` are refused
-without it. A publisher must be a name `participants.ttl` holds, and a manifest that grants
-`say` on a feed to anyone else is refused, naming both, by the host's open and by
+The graph carries `rights` as `dc:rights` text and `license` as an `iana:license` IRI on the feed.
+RSS uses `copyright` and `atom:link rel="license"`. Atom uses `rights` and `link rel="license"`.
+Either key can be omitted. Upgrade the host before adding them. Older hosts reject unknown keys.
+
+Only a channel can set `feed = true`. Without it the host refuses `publishers`, `public_authors`,
+`rights`, `license`, `url`, `scheme` and `public`. A publisher must be a name `participants.ttl` holds.
+A manifest that grants `say` on a feed to anyone else is refused, naming both, by the host's open and by
 `ikigai-layers grants` alike. The scheme file sits beside the definition; every concept needs
 a `skos:prefLabel` and a `skos:notation`, and every `skos:broader` must name a concept of the
 same scheme.
@@ -1037,6 +1046,29 @@ publishers and read by everyone holding its `read` grant.
   SPARQL CONSTRUCT kept as a file (`src/feeds/graph.rq`). An entry's title is its
   `dcterms:title` and its content its `ik:body`; `dcterms:issued` and `dc:creator` are the
   stamps the host wrote. Its JSON-LD face compacts without pruning scheme annotations.
+- **The `site.standard` faces** (ledger #5047). Faces to look at, never published:
+  `urn:layer:{layer}:publication` is the feed as a `site.standard.publication` record, and
+  `urn:layer:{layer}:entry:{id}:document` is one entry as a `site.standard.document` record.
+  Neither name can be an entry's: an entry id never holds `:`, and `publication` is not under
+  `:entry:`. Both need the feed's `url`, an absolute `https` address with no query, fragment
+  or user name (a trailing slash is removed); without it both are `not-found`, naming the key
+  and the layer, and nothing else about the feed changes. Both are read with the graph's
+  permission, computed from the graph in the feed's shared copy, and hang from what the graph
+  hangs from, so a publish changes them. The answer is JSON,
+  `{"value": <record>, "notes": ["<sentence>", ...]}`, `value` being the record as
+  `com.atproto.repo.getRecord` names it. The publication has `url`, `name` (the feed's label)
+  and `preferences.showInDiscover` true. A document has `site` (the `url`), `title`,
+  `publishedAt` (`dcterms:issued`) and `textContent` (the entry's `ik:body`, which is text,
+  then the feed's `rights` and `license` on a last line, since the record has no field for
+  them). A title past 500 graphemes or 5000 bytes is cut at a grapheme boundary and a note
+  says so; an entry with no title has no document (`refused`, saying why). No `path` (an entry
+  has no page of its own under `url`) and no `contributors` (they need a DID), so no author
+  and never a principal is in either record. The record key is a derived TID
+  (`feeds::standard::tid`: `dcterms:issued` in microseconds and ten bits of the SHA-256 of the
+  entry's name); the record has no field for it, and a document whose key another entry shares
+  is `conflict`. `feeds::standard::check_document` and `check_publication` check the host's
+  output against the two record shapes vendored under `lexicons/site.standard/` (MIT, with
+  `SOURCE.md`). A host from before this change refuses a layer file that holds `url`: `deny_unknown_fields`.
 - **Filtered entries.** `entries concept=<c>[,<c>...]` answers the entries whose
   `dcterms:subject/(skos:broader|^skos:narrower)*` reaches any given concept, from one
   SPARQL SELECT over the graph (`src/feeds/entries.rq`, property paths, no reasoner), keyed by the concepts and never
@@ -1082,6 +1114,7 @@ front, MCP and the action manifold all offer the same ones.
 | `say`, `tuples` Sink (out) | `application/json` | `{"@id": "<the IRI the write named>"}` |
 | `urn:layer:{layer}` | `application/json` | `{"layer", "label", "model", "kind": key or null, "entry_max": bytes, "types": [...], "feed": bool, "public": bool}`, with `types` as compact terms (`"Layer"`, `"Feed"`); a feed's names no collaboration |
 | `urn:layer:{layer}:scheme` (a feed) | `application/json` | `{"scheme": "<IRI>", "label", "concepts": [{"@id", "prefLabel", "notation", "broader": ["<IRI>"]}]}`, concepts by notation |
+| `urn:layer:{layer}:publication`, `urn:layer:{layer}:entry:{id}:document` (a feed) | `application/json`, the only face | `{"value": <site.standard record>, "notes": ["<sentence>"]}` |
 | `urn:layer:{layer}:graph` (a feed) | `application/ld+json` | the graph under the host's feed context (`src/feeds/graph.context.jsonld`), not the layer's egress context |
 | `feed` | `application/json` | `{"layer", "epoch", "last", "events": [...]}`, the events as above |
 | `urn:layers:feed` | `application/json` | `{"cursor", "epoch", "events": [...]}`, each event with its `layer` |

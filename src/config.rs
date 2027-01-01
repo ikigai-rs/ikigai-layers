@@ -333,6 +333,14 @@ pub struct FeedDef {
     pub publishers: BTreeSet<String>,
     /// Publisher IRI to chosen display name, only for authors who opted in on this feed.
     pub public_authors: BTreeMap<String, String>,
+    /// Channel-level dc:rights text.
+    pub rights: Option<String>,
+    /// Channel-level iana:license IRI.
+    pub license: Option<oxrdf::NamedNode>,
+    /// The feed's public web address (`url`, ledger #5047): an absolute `https` address with
+    /// no query, fragment or user name, its trailing slashes removed. The `site.standard`
+    /// faces need it; without it they are refused, and nothing else changes.
+    pub url: Option<String>,
     /// Whether a certificate nobody enrolled may join it without a person approving
     /// (`public = true`, ledger #3290): [`crate::onboard::join`] grants read and feed on it.
     pub public: bool,
@@ -396,6 +404,9 @@ struct LayerToml {
     feed: Option<bool>,
     publishers: Option<Vec<String>>,
     public_authors: Option<BTreeMap<String, String>>,
+    rights: Option<String>,
+    license: Option<String>,
+    url: Option<String>,
     scheme: Option<String>,
     public: Option<bool>,
     #[serde(default, rename = "reference")]
@@ -621,6 +632,9 @@ fn load_layer(layers_dir: &Path, path: &Path) -> Result<LayerDef, ConfigError> {
         let stray = [
             ("publishers", parsed.publishers.is_some()),
             ("public_authors", parsed.public_authors.is_some()),
+            ("rights", parsed.rights.is_some()),
+            ("license", parsed.license.is_some()),
+            ("url", parsed.url.is_some()),
             ("scheme", parsed.scheme.is_some()),
             ("public", parsed.public.is_some()),
         ]
@@ -629,7 +643,7 @@ fn load_layer(layers_dir: &Path, path: &Path) -> Result<LayerDef, ConfigError> {
         if let Some((option, _)) = stray {
             return err(format!(
                 "{at}: `{option}` is a feed option, and this definition does not say \
-                 `feed = true`"
+                 `feed = true`. Remove `{option}` or configure a feed."
             ));
         }
     } else if parsed.lobby == Some(true) {
@@ -654,6 +668,11 @@ fn load_layer(layers_dir: &Path, path: &Path) -> Result<LayerDef, ConfigError> {
         Some(value) => {
             parse_size(value).map_err(|e| ConfigError(format!("{at}: entry_max {e}")))?
         }
+    };
+    let feed = if feed_options {
+        Some(load_feed(layers_dir, path, &name, &parsed)?)
+    } else {
+        None
     };
     let about = match parsed.about {
         None => rdf::DCT_SUBJECT.to_string(),
@@ -759,19 +778,6 @@ fn load_layer(layers_dir: &Path, path: &Path) -> Result<LayerDef, ConfigError> {
             Some(names.into_iter().collect())
         }
     };
-    let feed = if feed_options {
-        Some(load_feed(
-            layers_dir,
-            path,
-            &name,
-            parsed.publishers,
-            parsed.public_authors,
-            parsed.scheme,
-            parsed.public,
-        )?)
-    } else {
-        None
-    };
     Ok(LayerDef {
         name,
         model,
@@ -838,19 +844,45 @@ pub fn parse_lease(value: &str) -> Result<std::time::Duration, String> {
     }
 }
 
+/// A feed's `url`, checked: an absolute `https` address with a host and no query, fragment,
+/// user name or whitespace, its trailing slashes removed.
+fn feed_url(value: &str) -> Result<String, String> {
+    let Some(rest) = value.strip_prefix("https://") else {
+        return Err(format!("`{value}` is not an absolute https address"));
+    };
+    if value.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return Err(format!("`{value}` holds whitespace"));
+    }
+    if value.contains('?') || value.contains('#') {
+        return Err(format!(
+            "`{value}` has a query or a fragment, which a publication address does not"
+        ));
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err(format!(
+            "`{value}` has a user name, which a public address must not carry"
+        ));
+    }
+    if authority.is_empty() || authority.starts_with(':') {
+        return Err(format!("`{value}` has no host"));
+    }
+    oxrdf::NamedNode::new(value).map_err(|e| format!("`{value}` is not an IRI ({e})"))?;
+    Ok(value.trim_end_matches('/').to_string())
+}
+
 /// A feed layer's own options: its publishers (required, at least one, by a manifest's names)
 /// and its scheme (required).
 fn load_feed(
     layers_dir: &Path,
     path: &Path,
     layer: &str,
-    publishers: Option<Vec<String>>,
-    public_authors: Option<BTreeMap<String, String>>,
-    scheme: Option<String>,
-    public: Option<bool>,
+    parsed: &LayerToml,
 ) -> Result<FeedDef, ConfigError> {
     let at = path.display();
-    let names = publishers
+    let names = parsed
+        .publishers
+        .as_ref()
         .filter(|names| !names.is_empty())
         .ok_or_else(|| {
             ConfigError(format!(
@@ -859,14 +891,14 @@ fn load_feed(
         ))
         })?;
     let mut iris = BTreeSet::new();
-    for name in &names {
+    for name in names {
         let publisher = Participant::from_manifest_key(name)
             .map_err(|e| ConfigError(format!("{at}: publishers `{name}`: {e}")))?;
         iris.insert(publisher.iri().to_string());
     }
     let mut display_names = BTreeMap::new();
-    for (key, display) in public_authors.unwrap_or_default() {
-        let author = Participant::from_manifest_key(&key).map_err(|e| {
+    for (key, display) in parsed.public_authors.iter().flatten() {
+        let author = Participant::from_manifest_key(key).map_err(|e| {
             ConfigError(format!(
                 "{at}: public_authors key `{key}`: {e}. Use a name from publishers."
             ))
@@ -878,19 +910,47 @@ fn load_feed(
         }
         display_names.insert(author.iri().to_string(), display.trim().to_string());
     }
-    let Some(file) = scheme else {
+    if let Some(rights) = &parsed.rights {
+        // XML 1.0 excludes most C0 controls and two noncharacters. Rust excludes surrogates.
+        let invalid = |c| matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}');
+        if rights.trim().is_empty() || rights.contains(invalid) {
+            return err(format!(
+                "{at}: `rights` needs nonempty text valid in XML. Correct the notice or omit `rights`."
+            ));
+        }
+    }
+    let license = parsed.license.as_deref().map(oxrdf::NamedNode::new).transpose()
+        .map_err(|e| ConfigError(format!(
+            "{at}: `license` needs an absolute IRI ({e}). Give the full license URL or omit `license`."
+        )))?;
+    let url = parsed
+        .url
+        .as_deref()
+        .map(feed_url)
+        .transpose()
+        .map_err(|why| {
+            ConfigError(format!(
+                "{at}: `url` {why}. Give the feed's public address, like \
+                 `url = \"https://example.org/news\"`, or omit `url` (layer `{layer}` then has no \
+                 site.standard faces)."
+            ))
+        })?;
+    let Some(file) = &parsed.scheme else {
         return err(format!(
             "{at}: a feed needs `scheme = \"<file>.ttl\"`: a skos:ConceptScheme its entries' \
              dcterms:subject values come from"
         ));
     };
-    let text = read(&beside(layers_dir, &file, path)?)?;
+    let text = read(&beside(layers_dir, file, path)?)?;
     let scheme = load_scheme(layer, &text)
         .map_err(|e| ConfigError(format!("{at}: scheme `{file}`: {e}")))?;
     Ok(FeedDef {
         publishers: iris,
         public_authors: display_names,
-        public: public.unwrap_or(false),
+        rights: parsed.rights.clone(),
+        license,
+        url,
+        public: parsed.public.unwrap_or(false),
         scheme,
     })
 }

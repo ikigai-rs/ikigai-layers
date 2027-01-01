@@ -21,6 +21,13 @@
           <xsl:otherwise>1970-01-01T00:00:00Z</xsl:otherwise>
         </xsl:choose>
       </updated>
+      <xsl:if test="$rows[1]/r:binding[@name='rights']">
+        <rights><xsl:value-of select="$rows[1]/r:binding[@name='rights']/r:literal"/></rights>
+      </xsl:if>
+      <xsl:variable name="license" select="$rows[1]/r:binding[@name='license']/r:uri"/>
+      <xsl:if test="$license">
+        <link rel="license" href="{$license}"/>
+      </xsl:if>
       <xsl:for-each select="$entries">
         <entry>
           <id><xsl:value-of select="r:binding[@name='entry']/r:uri"/></id>

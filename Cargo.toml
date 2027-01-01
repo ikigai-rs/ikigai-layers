@@ -53,6 +53,7 @@ host = [
     "dep:sha2",
     "dep:tokio",
     "dep:toml",
+    "dep:unicode-segmentation",
 ]
 
 # The enrollment generator is the host's: it reads the host's configuration.
@@ -136,6 +137,10 @@ base64 = "0.22.1"
 # `last` from its JSON face.
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1"
+# The `site.standard` faces (ledger #5047) count a title's length in grapheme clusters, as the
+# lexicon does. unicode-segmentation is already in the host's graph through ikigai-xslt's
+# ikigai-xrust (1.14.0 resolved), so nothing new is compiled. ⚠ `"1.12"` is `<2.0.0`.
+unicode-segmentation = { version = "1.12", optional = true }
 # ⚠ `"0.8"` is `<0.9`. 0.8.23 is the line the ecosystem's other TOML readers hold.
 toml = { version = "0.8", optional = true }
 # Admission's validator, LINKED and called by the host itself (`validate_report`), never a

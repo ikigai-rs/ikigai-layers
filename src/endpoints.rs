@@ -576,6 +576,9 @@ fn named(iri: &str, as_json: bool) -> Representation {
 const GRAPH_FACES: [&str; 2] = [TURTLE, JSON_LD];
 const FEED_GRAPH_FACES: [&str; 3] = [TURTLE, JSON_LD, feeds::RSS];
 
+/// The `site.standard` faces: JSON, `{"value": <record>, "notes": [...]}`.
+const STANDARD_FACES: [&str; 1] = [JSON];
+
 /// A feed's `entries` faces: a plain channel's, and Atom.
 const FEED_ENTRY_FACES: [&str; 3] = [TURTLE, JSON_LD, ATOM];
 
@@ -601,6 +604,14 @@ enum Action {
     FeedGraph,
     /// A feed's scheme.
     Scheme,
+    /// A feed's `site.standard.publication` view, `urn:layer:{layer}:publication` (ledger
+    /// #5047).
+    Publication,
+    /// An entry's `site.standard.document` face, `urn:layer:{layer}:entry:{id}:document`.
+    /// Bound BEFORE [`Action::Entry`]: a space answers with its first matching binding, and
+    /// `entry:{id}` would otherwise capture `{id}:document`. An entry id never holds `:`
+    /// (`crate::id::mint`), so no entry can be named like a document.
+    Document,
 }
 
 impl Action {
@@ -624,7 +635,12 @@ impl Action {
             Model::Tuplespace => &[Action::Tuples, Action::Receipt][..],
         });
         if def.is_feed() {
-            actions.extend_from_slice(&[Action::FeedGraph, Action::Scheme]);
+            actions.extend_from_slice(&[Action::FeedGraph, Action::Scheme, Action::Publication]);
+            let entry = actions
+                .iter()
+                .position(|a| *a == Action::Entry)
+                .expect("a feed is a channel");
+            actions.insert(entry, Action::Document);
         }
         actions
     }
@@ -633,7 +649,13 @@ impl Action {
     fn is_shared_feed_read(self) -> bool {
         matches!(
             self,
-            Action::Entries | Action::Entry | Action::Graph | Action::Latest | Action::FeedGraph
+            Action::Entries
+                | Action::Entry
+                | Action::Graph
+                | Action::Latest
+                | Action::FeedGraph
+                | Action::Publication
+                | Action::Document
         )
     }
 
@@ -653,13 +675,15 @@ impl Action {
             Action::Receipt => "receipt",
             Action::FeedGraph => "feed-graph",
             Action::Scheme => "scheme",
+            Action::Publication => "publication",
+            Action::Document => "document",
         }
     }
 
     /// The template variable this action's IRI captures, if any.
     fn binding(self) -> Option<&'static str> {
         match self {
-            Action::Entry => Some("id"),
+            Action::Entry | Action::Document => Some("id"),
             Action::Graph => Some("slug"),
             Action::Receipt => Some("id"),
             _ => None,
@@ -670,6 +694,7 @@ impl Action {
         match self {
             Action::Definition => base.to_string(),
             Action::Entry => format!("{base}:entry:{{id}}"),
+            Action::Document => format!("{base}:entry:{{id}}:document"),
             Action::Graph => format!("{base}:graph:{{slug}}"),
             Action::FeedGraph => format!("{base}:graph"),
             Action::Receipt => format!("{base}:receipt:{{id}}"),
@@ -1110,6 +1135,9 @@ impl LayerEndpoint {
                     arg(&mut request, "as", asked.to_string());
                 }
             }
+            Action::Publication | Action::Document => {
+                face(inv, &STANDARD_FACES)?;
+            }
             _ => unreachable!("only a shared feed read is normalized"),
         }
         Ok(request)
@@ -1125,6 +1153,7 @@ impl LayerEndpoint {
             Action::Graph => self.graph(inv).await,
             Action::Latest => self.latest(inv).await,
             Action::FeedGraph => self.feed_graph(inv).await,
+            Action::Publication | Action::Document => self.standard_face(inv).await,
             _ => unreachable!("only a shared feed read is computed here"),
         }
     }
@@ -1319,6 +1348,68 @@ impl LayerEndpoint {
             turtle(text)
         };
         Ok(repr
+            .cacheable()
+            .depends_on(self.say_thread())
+            .depends_on(self.changed_thread()))
+    }
+
+    /// `urn:layer:{layer}:publication` and `urn:layer:{layer}:entry:{id}:document` (ledger
+    /// #5047): the `site.standard` faces, computed from the feed's own graph read in this
+    /// private kernel, so they hang from what the graph hangs from and a new entry changes
+    /// them. Nothing is published: these are faces to look at.
+    async fn standard_face(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        use crate::feeds::standard;
+        face(inv, &STANDARD_FACES)?;
+        let layer = self.layer().to_string();
+        inv.depends_on(self.say_thread());
+        inv.depends_on(self.changed_thread());
+        let Some(url) = self.feed_def().url.clone() else {
+            return Err(Error::NotFound(format!(
+                "feed `{layer}` has no `url`, and a site.standard record needs the \
+                 publication's https address: add `url = \"https://…\"` to layer `{layer}`'s \
+                 definition to give it a publication view and document faces"
+            )));
+        };
+        let graph = inv.issue(feed_graph_request(&layer)).await?;
+        let graph = String::from_utf8(graph.bytes).map_err(|e| {
+            Error::Endpoint(format!("layer `{layer}`: its graph answered no UTF-8: {e}"))
+        })?;
+        let (feed, entries) = standard::facts_from_graph(&graph, &layer_iri(&layer), &url)
+            .map_err(Error::Endpoint)?;
+        let (record, notes) = match self.action {
+            Action::Publication => standard::publication(&layer, &feed).map_err(Error::Endpoint)?,
+            _ => {
+                let id = inv.bindings.get("id").unwrap_or_default();
+                let name = format!("{}{id}", crate::channel::entry_prefix(&layer));
+                let Some(entry) = entries.get(&name) else {
+                    return Err(self.not_found(
+                        inv,
+                        format!("no entry `{id}` in layer `{layer}`, so no document"),
+                    ));
+                };
+                let (record, notes) =
+                    standard::document(&layer, &feed, entry).map_err(Error::Refused)?;
+                let issued = entry.issued.as_deref().unwrap_or_default();
+                let key = standard::tid(issued, &name).map_err(Error::Refused)?;
+                for (other, e) in &entries {
+                    let Some(other_issued) = e.issued.as_deref() else {
+                        continue;
+                    };
+                    if other != &name
+                        && standard::tid(other_issued, other).ok().as_deref() == Some(key.as_str())
+                    {
+                        let clash = standard::keys(
+                            &layer,
+                            [(name.as_str(), issued), (other.as_str(), other_issued)],
+                        )
+                        .expect_err("the same key twice");
+                        return Err(Error::Conflict(clash));
+                    }
+                }
+                (record, notes)
+            }
+        };
+        Ok(json_repr(standard::answer(record, notes))
             .cacheable()
             .depends_on(self.say_thread())
             .depends_on(self.changed_thread()))
@@ -3401,7 +3492,9 @@ impl LayerEndpoint {
                 _ => self.receipt(inv).await,
             },
             Action::Scheme => self.scheme(inv),
-            Action::FeedGraph => unreachable!("a feed read, handled above"),
+            Action::FeedGraph | Action::Publication | Action::Document => {
+                unreachable!("a feed read, handled above")
+            }
         }
     }
 }
@@ -3510,6 +3603,31 @@ impl Endpoint for LayerEndpoint {
                 .verb(Verb::Source)
                 .input(as_spec(&[TURTLE, JSON]))
                 .output(TURTLE)
+                .output(JSON),
+            Action::Publication => base
+                .title(format!("Feed {layer}: publication"))
+                .summary(format!(
+                    "Feed `{layer}` as a site.standard.publication record, for looking at: \
+                     JSON {{\"value\": record, \"notes\": [sentences]}} with url (the feed's \
+                     `url`), name and preferences.showInDiscover true. Nothing is published. \
+                     Refused while the feed has no `url`"
+                ))
+                .verb(Verb::Source)
+                .input(as_spec(&STANDARD_FACES))
+                .output(JSON),
+            Action::Document => base
+                .title(format!("Feed {layer}: an entry's document"))
+                .summary(format!(
+                    "An entry of feed `{layer}` as a site.standard.document record, for looking \
+                     at: JSON {{\"value\": record, \"notes\": [sentences]}} with site (the \
+                     feed's `url`), title (cut at a grapheme boundary past 500 graphemes or \
+                     5000 bytes, and said so in notes), publishedAt and textContent (the \
+                     entry's text, then the feed's rights and license). No author: the record \
+                     names one only by DID. Nothing is published. Refused for an entry with no \
+                     title, and while the feed has no `url`"
+                ))
+                .verb(Verb::Source)
+                .input(as_spec(&STANDARD_FACES))
                 .output(JSON),
             Action::Entries if self.def().is_feed() => base
                 .title(format!("Feed {layer}: entries"))

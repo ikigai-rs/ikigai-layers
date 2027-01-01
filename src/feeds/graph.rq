@@ -3,6 +3,7 @@
 # puts beside the entries, so this one query serves every feed.
 PREFIX rss: <http://purl.org/rss/1.0/>
 PREFIX content: <http://purl.org/rss/1.0/modules/content/>
+PREFIX iana: <http://www.iana.org/assignments/relation/>
 PREFIX dc: <http://purl.org/dc/elements/1.1/>
 PREFIX dcterms: <http://purl.org/dc/terms/>
 PREFIX prov: <http://www.w3.org/ns/prov#>
@@ -11,7 +12,7 @@ PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
 PREFIX ik: <https://ikigai-rs.dev/ns#>
 
 CONSTRUCT {
-  ?layer a ik:Feed ; rdfs:label ?feedLabel .
+  ?layer a ik:Feed ; rdfs:label ?feedLabel ; dc:rights ?rights ; iana:license ?license .
   ?entry a rss:item ;
          rss:title ?title ;
          content:encoded ?body ;
@@ -24,6 +25,8 @@ CONSTRUCT {
 }
 WHERE {
   ?layer a ik:Feed ; rdfs:label ?feedLabel .
+  OPTIONAL { ?layer dc:rights ?rights }
+  OPTIONAL { ?layer iana:license ?license }
   {
     # ?layer is named again here: a FILTER sees only its own group's variables.
     ?layer a ik:Feed .

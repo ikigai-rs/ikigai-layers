@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Feed channels can set `rights` and `license` independently in the layer file for the graph, RSS and Atom (ledger #5046).
+- A feed's optional `url` gives it a `site.standard.publication` view
+  (`urn:layer:{layer}:publication`) and a `site.standard.document` face per entry
+  (`urn:layer:{layer}:entry:{id}:document`), checked offline against the vendored lexicon
+  shapes; nothing is published (ledger #5047). Upgrade: a host older than this one refuses a
+  layer file that holds `url`; upgrade the host before adding the key.
+
 ## 0.14.4
 
 ### Upgrade from older versions
