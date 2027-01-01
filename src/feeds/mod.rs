@@ -41,6 +41,8 @@ pub const ATOM_XSLT: &str = include_str!("atom.xsl");
 /// The JSON-LD context of `urn:layer:{layer}:graph`, whatever the layer's own egress context.
 pub const GRAPH_CONTEXT: &str = include_str!("graph.context.jsonld");
 
+pub mod standard;
+
 /// The media type of the Atom face.
 pub const ATOM: &str = "application/atom+xml";
 

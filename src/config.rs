@@ -337,6 +337,10 @@ pub struct FeedDef {
     pub rights: Option<String>,
     /// Channel-level iana:license IRI.
     pub license: Option<oxrdf::NamedNode>,
+    /// The feed's public web address (`url`, ledger #5047): an absolute `https` address with
+    /// no query, fragment or user name, its trailing slashes removed. The `site.standard`
+    /// faces need it; without it they are refused, and nothing else changes.
+    pub url: Option<String>,
     /// Whether a certificate nobody enrolled may join it without a person approving
     /// (`public = true`, ledger #3290): [`crate::onboard::join`] grants read and feed on it.
     pub public: bool,
@@ -402,6 +406,7 @@ struct LayerToml {
     public_authors: Option<BTreeMap<String, String>>,
     rights: Option<String>,
     license: Option<String>,
+    url: Option<String>,
     scheme: Option<String>,
     public: Option<bool>,
     #[serde(default, rename = "reference")]
@@ -629,6 +634,7 @@ fn load_layer(layers_dir: &Path, path: &Path) -> Result<LayerDef, ConfigError> {
             ("public_authors", parsed.public_authors.is_some()),
             ("rights", parsed.rights.is_some()),
             ("license", parsed.license.is_some()),
+            ("url", parsed.url.is_some()),
             ("scheme", parsed.scheme.is_some()),
             ("public", parsed.public.is_some()),
         ]
@@ -838,6 +844,33 @@ pub fn parse_lease(value: &str) -> Result<std::time::Duration, String> {
     }
 }
 
+/// A feed's `url`, checked: an absolute `https` address with a host and no query, fragment,
+/// user name or whitespace, its trailing slashes removed.
+fn feed_url(value: &str) -> Result<String, String> {
+    let Some(rest) = value.strip_prefix("https://") else {
+        return Err(format!("`{value}` is not an absolute https address"));
+    };
+    if value.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return Err(format!("`{value}` holds whitespace"));
+    }
+    if value.contains('?') || value.contains('#') {
+        return Err(format!(
+            "`{value}` has a query or a fragment, which a publication address does not"
+        ));
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.contains('@') {
+        return Err(format!(
+            "`{value}` has a user name, which a public address must not carry"
+        ));
+    }
+    if authority.is_empty() || authority.starts_with(':') {
+        return Err(format!("`{value}` has no host"));
+    }
+    oxrdf::NamedNode::new(value).map_err(|e| format!("`{value}` is not an IRI ({e})"))?;
+    Ok(value.trim_end_matches('/').to_string())
+}
+
 /// A feed layer's own options: its publishers (required, at least one, by a manifest's names)
 /// and its scheme (required).
 fn load_feed(
@@ -890,6 +923,18 @@ fn load_feed(
         .map_err(|e| ConfigError(format!(
             "{at}: `license` needs an absolute IRI ({e}). Give the full license URL or omit `license`."
         )))?;
+    let url = parsed
+        .url
+        .as_deref()
+        .map(feed_url)
+        .transpose()
+        .map_err(|why| {
+            ConfigError(format!(
+                "{at}: `url` {why}. Give the feed's public address, like \
+                 `url = \"https://example.org/news\"`, or omit `url` (layer `{layer}` then has no \
+                 site.standard faces)."
+            ))
+        })?;
     let Some(file) = &parsed.scheme else {
         return err(format!(
             "{at}: a feed needs `scheme = \"<file>.ttl\"`: a skos:ConceptScheme its entries' \
@@ -904,6 +949,7 @@ fn load_feed(
         public_authors: display_names,
         rights: parsed.rights.clone(),
         license,
+        url,
         public: parsed.public.unwrap_or(false),
         scheme,
     })

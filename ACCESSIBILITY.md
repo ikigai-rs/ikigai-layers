@@ -80,6 +80,19 @@ presentation has not been evaluated here.
   label as author unless the author opted in, and escapes plain text bodies for HTML readers.
   RSS, Atom and the graph carry the optional channel rights notice and license link. At startup,
   an invalid notice or license IRI names the key and says how to correct or omit it.
+- **The `site.standard` faces** (`src/feeds/standard.rs`, ledger #5047): a feed's
+  publication view and an entry's document face are JSON, `{"value": <record>, "notes":
+  [...]}`. A note is a sentence for a person, saying what the record has no field for: ``The
+  title is 600 graphemes (1800 bytes), over the lexicon's limit of 500 graphemes and 5000
+  bytes: `title` holds its first 500 graphemes, cut at a grapheme boundary. The whole title is
+  in the feed's graph.`` A title is never cut inside a grapheme cluster, so an accented letter
+  or an emoji sequence is never split. Refusals name the limit or the reason and how to
+  proceed: no `url` (``feed `news` has no `url`, … add `url = "https://…"` to layer `news`'s
+  definition``), no title (``… has no title, and a site.standard.document requires one
+  (`title`), so this entry has no document: say a new entry with a dcterms:title that
+  ik:supersedes it``), two entries with one record key, and a bad `url` at startup naming the
+  key, the layer and an example address. `textContent` is the entry's text as written, with the
+  feed's rights and license on its last line.
 - **Refusals** (`src/endpoints.rs`, `src/channel.rs`, `src/tuplespace.rs`, `src/onboard/`):
   sentences that name the layer and the argument, such as ``cursor 9 is past layer `talk`'s last
   event, 4: … resynchronize from 0``, ``the cursor on layer `talk` is from feed epoch <epoch>,
