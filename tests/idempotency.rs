@@ -545,7 +545,7 @@ fn a_replay_writes_no_feed_event_and_does_not_wake_a_waiter() {
         "urn:layer:talk:feed",
         &[("after", "1"), ("wait", "60")],
     );
-    let mut waiting = Box::pin(f.kernel.issue(feed, &cap));
+    let mut waiting = std::pin::pin!(f.kernel.issue(feed, &cap));
     let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
     let waker = waker(wakes.clone());
     assert!(matches!(
