@@ -52,8 +52,9 @@ const SPACE_LABEL: &str = "ikigai_layers::space(&host)";
 const LAYERS: [&str; 3] = ["notes", "talk", "talk-bobby"];
 
 /// The configuration resources' endpoints (ledger #4307), every one live.
-const ADMIN: [&str; 18] = [
+const ADMIN: [&str; 19] = [
     "layers-participant-name",
+    "layers-admin-participant-fingerprint",
     "layers-admin-layers",
     "layers-admin-layer",
     "layers-admin-shapes",
@@ -133,6 +134,10 @@ fn suite(
         .fixture(Probe::new("layers-me", Verb::Source).capability(minted(f, &participant("brian"))))
         // The configuration resources (ledger #4307) are keyed by what the fixture holds.
         .fixture(Probe::new("layers-participant-name", Verb::Source).binding("name", "bobby"))
+        .fixture(
+            Probe::new("layers-admin-participant-fingerprint", Verb::Source)
+                .binding("fingerprint", GONK_FP),
+        )
         .fixture(Probe::new("layers-admin-layer", Verb::Source).binding("layer", "talk"))
         .fixture(Probe::new("layers-admin-shape", Verb::Source).binding("name", "msg"))
         .fixture(Probe::new("layers-admin-context", Verb::Source).binding("name", "msg"))

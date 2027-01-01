@@ -135,7 +135,7 @@ presentation has not been evaluated here.
   every field after the resource (``layer <resource> model=channel kind=talk
   mounted-by=bobby,chris``, ``shape <resource> file=layers/msg.shapes.ttl layers=notes,talk``,
   ``collab <resource> mounts=talk,notes`` then one ``mount <resource>`` line per mount,
-  ``participant <iri> resource=<resource>``, ``enrollment <fingerprint> participant=<iri>``); an
+  ``participant <iri> resource=<resource>``, ``enrollment <fingerprint> participant=<iri>``); a host-client atom uses its full 64 lowercase hexadecimal digits without colons; an
   empty list reads `none`. ``revision <64 hex>`` is one line. A definition, a manifest and a
   document answer their file unchanged, and a participant its Turtle statements. Every one also
   answers JSON. A write is refused with ``<resource> is read-only and answers Source alone, and
@@ -323,3 +323,4 @@ through [private vulnerability reporting](https://github.com/ikigai-rs/ikigai-la
 | 2026-12-22 | Enrollment and public join rate refusals give the wait in milliseconds. HTTP doors also give whole seconds in `Retry-After`. |
 | 2026-12-22 | RSS feed face: escaped body text, author opt-in, and the newest 100 entries. |
 | 2026-12-31 | The refusals of a write that comes to more than the layer allows once parsed or once stored; each violation in a shapes refusal is cut to 500 characters. |
+| 2027-01-01 | Host-client participant atoms, their JSON face and their fingerprint refusal. |

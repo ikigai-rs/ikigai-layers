@@ -24,6 +24,7 @@
 //! urn:layers:me                    Source  layers-me                 urn:cap:collab:read:*  (any participant grant)
 //! urn:layers:participant:name:{name} Exists layers-participant-name urn:cap:layer:say:{grants}  (a host with [onboard])
 //!                                  Source  (the participant atom)    urn:cap:layers:admin:read
+//! urn:layers:participant:fingerprint:{fingerprint} Source host client urn:cap:layers:admin:read
 //! urn:layers:layer, :shape, … (admin) Source layers-admin-*          urn:cap:layers:admin:read  (see [`admin`])
 //! urn:collab:{name}                Source  collab                    urn:cap:collab:read:* (+ exact per manifest)
 //! urn:collab:{name}:participants   Source  collab-participants       urn:cap:collab:read:* (+ exact per manifest)
@@ -4345,19 +4346,37 @@ impl ParticipantName {
         if !as_json {
             return Ok(turtle(rdf::to_turtle(&own)));
         }
-        let on_behalf_of: Vec<&str> = own
-            .iter()
-            .filter(|t| t.predicate.as_str() == "http://www.w3.org/ns/prov#actedOnBehalfOf")
-            .filter_map(|t| rdf::object_iri(&t.object))
-            .collect();
-        Ok(json_repr(serde_json::json!({
-            "name": name,
-            "participant": iri,
-            "types": member.types,
-            "label": member.label,
-            "onBehalfOf": on_behalf_of,
-        })))
+        Ok(json_repr(participant_json(
+            &participants,
+            member,
+            "name",
+            name,
+        )))
     }
+}
+
+/// The JSON face shared by the two participant atoms.
+fn participant_json(
+    participants: &Participants,
+    member: &crate::config::Member,
+    key: &str,
+    value: &str,
+) -> serde_json::Value {
+    let iri = member.participant.iri();
+    let on_behalf_of: Vec<&str> = participants
+        .triples
+        .iter()
+        .filter(|t| rdf::subject_iri(&t.subject) == Some(iri))
+        .filter(|t| t.predicate.as_str() == "http://www.w3.org/ns/prov#actedOnBehalfOf")
+        .filter_map(|t| rdf::object_iri(&t.object))
+        .collect();
+    serde_json::json!({
+        key: value,
+        "participant": iri,
+        "types": member.types,
+        "label": member.label,
+        "onBehalfOf": on_behalf_of,
+    })
 }
 
 /// `urn:layers:participants`: who each principal is.

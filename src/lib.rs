@@ -43,6 +43,7 @@
 //! urn:layers:join:count             Source  three aggregate reader counts     layers:read:join-count
 //! urn:layers:me                     Source  who the door says the caller is   collab:read:* (any grant)
 //! urn:layers:participant:name:{name} Source one participant's statements  layers:admin:read
+//! urn:layers:participant:fingerprint:{fingerprint} Source host client    layers:admin:read
 //! urn:layers:{layer,shape,context,scheme,collab,participant,enrollment}[:…]
 //!                                   Source  the configuration's files, as written layers:admin:read
 //! urn:layers:{grant,client,revision} Source the derived grants, clients, revision layers:admin:read
