@@ -361,6 +361,8 @@ context    = "msg.context.jsonld"
 feed       = true                   # read-only for everyone but its publishers
 publishers = ["brian"]              # required, at least one: manifest names or full IRIs
 public_authors = { brian = "Brian" } # optional: opted-in public names
+rights     = "© 2027 Example"       # optional: channel rights notice
+license    = "https://creativecommons.org/licenses/by/4.0/" # optional: absolute IRI
 scheme     = "releases.scheme.ttl"  # required: one skos:ConceptScheme, with its concepts
 public     = true                   # optional, default false: advertised for joining
 shared     = ["audience"]           # the isolation rule is unchanged
@@ -369,9 +371,13 @@ shared     = ["audience"]           # the isolation rule is unchanged
 The operator records a name in `public_authors` only after that author opts in; without it,
 the feed's label is the author.
 
-`feed` is a channel's option only, and `publishers`, `public_authors`, `scheme` and `public` are refused
-without it. A publisher must be a name `participants.ttl` holds, and a manifest that grants
-`say` on a feed to anyone else is refused, naming both, by the host's open and by
+The graph carries `rights` as `dc:rights` text and `license` as an `iana:license` IRI on the feed.
+RSS uses `copyright` and `atom:link rel="license"`. Atom uses `rights` and `link rel="license"`.
+Either key can be omitted. Upgrade the host before adding them. Older hosts reject unknown keys.
+
+Only a channel can set `feed = true`. Without it the host refuses `publishers`, `public_authors`,
+`rights`, `license`, `scheme` and `public`. A publisher must be a name `participants.ttl` holds.
+A manifest that grants `say` on a feed to anyone else is refused, naming both, by the host's open and by
 `ikigai-layers grants` alike. The scheme file sits beside the definition; every concept needs
 a `skos:prefLabel` and a `skos:notation`, and every `skos:broader` must name a concept of the
 same scheme.

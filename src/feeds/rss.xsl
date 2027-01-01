@@ -4,9 +4,10 @@
   xmlns:ik="https://ikigai-rs.dev/ns#"
   xmlns:rss="http://purl.org/rss/1.0/"
   xmlns:content="http://purl.org/rss/1.0/modules/content/"
+  xmlns:iana="http://www.iana.org/assignments/relation/"
   xmlns:dc="http://purl.org/dc/elements/1.1/"
   xmlns:dcterms="http://purl.org/dc/terms/"
-  exclude-result-prefixes="rdf rdfs ik rss dcterms">
+  exclude-result-prefixes="rdf rdfs ik rss dcterms iana">
   <!-- The feed graph as grouped RDF/XML. Only opted-in names reach dc:creator.
        The layer IRI identifies the channel until it has a public page URL. -->
   <xsl:output method="xml" media-type="application/rss+xml"/>
@@ -18,6 +19,13 @@
         <title><xsl:value-of select="$publisher"/></title>
         <link><xsl:value-of select="$feed/@rdf:about"/></link>
         <description><xsl:value-of select="$publisher"/></description>
+        <xsl:if test="$feed/dc:rights">
+          <copyright><xsl:value-of select="$feed/dc:rights"/></copyright>
+        </xsl:if>
+        <xsl:variable name="license" select="$feed/iana:license/@rdf:resource"/>
+        <xsl:if test="$license">
+          <atom:link xmlns:atom="http://www.w3.org/2005/Atom" rel="license" href="{$license}"/>
+        </xsl:if>
         <!-- Items arrive in descending numeric sequence order. -->
         <xsl:apply-templates select="/rdf:RDF/rss:item"/>
       </channel>

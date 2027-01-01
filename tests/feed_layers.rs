@@ -60,11 +60,14 @@ fn feed_fixture() -> Fixture {
 }
 
 fn feed_fixture_with_scheme(scheme: &str) -> Fixture {
+    feed_with_options(scheme, "").expect("the feed fixture opens")
+}
+
+fn feed_with_options(scheme: &str, options: &str) -> Result<Fixture, String> {
     feed_fixture_with_scheme_and_options(scheme,
-        "model = \"channel\"\nlabel = \"Releases\"\nshapes = \"feed.shapes.ttl\"\ncontext = \"feed.context.jsonld\"\nshared = [\"audience\"]\nfeed = true\npublic = true\npublishers = [\"brian\"]\nscheme = \"releases.scheme.ttl\"\n",
+        &format!("model = \"channel\"\nlabel = \"Releases\"\nshapes = \"feed.shapes.ttl\"\ncontext = \"feed.context.jsonld\"\nshared = [\"audience\"]\nfeed = true\npublic = true\npublishers = [\"brian\"]\nscheme = \"releases.scheme.ttl\"\n{options}"),
         "[[mount]]\nlayer = \"releases\"\nbrian = [\"read\", \"feed\", \"say\"]\nbobby = [\"read\", \"feed\"]\nchris = [\"read\"]\n",
     )
-    .expect("the feed fixture opens")
 }
 
 fn feed_fixture_with(definition: &str, audience: &str) -> Result<Fixture, String> {
@@ -719,7 +722,10 @@ fn entry_pages_stay_in_sequence_when_a_publish_arrives_between_requests() {
 
 #[test]
 fn empty_graph_and_jsonld_faces_describe_the_same_feed_and_scheme() {
-    let f = feed_fixture();
+    assert_graph_matches_jsonld(&feed_fixture());
+}
+
+fn assert_graph_matches_jsonld(f: &Fixture) {
     let turtle = source(&f.kernel, GRAPH, &[], &reader("bobby"));
     let ld = source(
         &f.kernel,
@@ -1334,4 +1340,125 @@ fn rss_orders_same_timestamp_by_sequence() {
         .collect();
     assert!(positions.windows(2).all(|p| p[0] < p[1]), "{xml}");
     assert_eq!(xml.matches("10 Oct 2026 00:00:00 +0000").count(), 3);
+}
+
+#[test]
+fn channel_rights_and_license_round_trip_through_both_faces() {
+    use oxrdf::{Literal, NamedNode, Triple};
+    use std::collections::HashSet;
+
+    const RIGHTS: &str = "http://purl.org/dc/elements/1.1/rights";
+    const LICENSE: &str = "http://www.iana.org/assignments/relation/license";
+    let iri = |s: &str| NamedNode::new(s).unwrap();
+    let notice = "© A & B <Team>";
+    let url = "https://example.org/team's-terms?a=1&b=2";
+    for (rights, license) in [(true, true), (true, false), (false, true)] {
+        let mut options = String::new();
+        let mut expected = HashSet::new();
+        if rights {
+            options.push_str(&format!("rights = \"{notice}\"\n"));
+            expected.insert(Triple::new(
+                iri(DEFINITION),
+                iri(RIGHTS),
+                Literal::new_simple_literal(notice),
+            ));
+        }
+        if license {
+            options.push_str(&format!("license = \"{url}\"\n"));
+            expected.insert(Triple::new(iri(DEFINITION), iri(LICENSE), iri(url)));
+        }
+        let f = feed_with_options(SCHEME_TTL, &options).unwrap();
+        assert_graph_matches_jsonld(&f);
+        let metadata = |graph: Vec<Triple>| {
+            graph
+                .into_iter()
+                .filter(|t| matches!(t.predicate.as_str(), RIGHTS | LICENSE))
+                .collect::<HashSet<_>>()
+        };
+        for populated in [false, true] {
+            if populated {
+                publish(&f, "One", &[PATCH]);
+                publish(&f, "Two", &[FEATURE]);
+            }
+            let graph = source(&f.kernel, GRAPH, &[], &reader("bobby"));
+            assert_eq!(metadata(triples(&graph)), expected);
+            for (resource, face, element) in [
+                (GRAPH, "application/rss+xml", "<copyright>"),
+                (ENTRIES, "application/atom+xml", "<rights>"),
+            ] {
+                let xml = source(&f.kernel, resource, &[("as", face)], &reader("bobby"));
+                assert_eq!(xml.matches(element).count(), usize::from(rights), "{xml}");
+                assert_eq!(
+                    xml.matches("rel='license'").count(),
+                    usize::from(license),
+                    "{xml}"
+                );
+                assert_eq!(
+                    metadata(ikigai_feed::lift(xml.as_bytes(), None).unwrap()),
+                    expected,
+                    "{xml}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn channel_without_rights_or_license_matches_main() {
+    // Empty feed responses captured at 94df3b3. No timestamps depend on the test clock.
+    let f = feed_fixture();
+    assert_eq!(
+        source(
+            &f.kernel,
+            GRAPH,
+            &[("as", "application/rss+xml")],
+            &reader("bobby")
+        ),
+        concat!(
+            "<rss version='2.0'><channel><title>Releases</title>",
+            "<link>urn:layer:releases</link><description>Releases</description></channel></rss>"
+        )
+    );
+    assert_eq!(
+        source(
+            &f.kernel,
+            ENTRIES,
+            &[("as", "application/atom+xml")],
+            &reader("bobby")
+        ),
+        concat!(
+            "<feed xmlns='http://www.w3.org/2005/Atom'><id>urn:layer:releases</id>",
+            "<title>Releases</title><updated>1970-01-01T00:00:00Z</updated></feed>"
+        )
+    );
+}
+
+#[test]
+fn invalid_channel_metadata_names_the_option_and_remedy() {
+    for (option, guidance) in [
+        (
+            r#"license = "/terms""#,
+            "Give the full license URL or omit `license`",
+        ),
+        (r#"rights = " ""#, "omit `rights`"),
+        (r#"rights = "bad\u0000text""#, "omit `rights`"),
+    ] {
+        let error = feed_with_options(SCHEME_TTL, option)
+            .err()
+            .expect("invalid metadata");
+        assert!(
+            error.contains("releases.toml") && error.contains(guidance),
+            "{error}"
+        );
+    }
+    for key in ["rights", "license"] {
+        let definition = format!("model = \"channel\"\nshapes = \"feed.shapes.ttl\"\ncontext = \"feed.context.jsonld\"\n{key} = \"urn:example:terms\"\n");
+        let error = feed_fixture_with(&definition, "")
+            .err()
+            .expect("not a feed");
+        assert!(
+            error.contains(&format!("Remove `{key}` or configure a feed")),
+            "{error}"
+        );
+    }
 }
