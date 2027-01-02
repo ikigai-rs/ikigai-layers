@@ -53,6 +53,7 @@ host = [
     "dep:sha2",
     "dep:tokio",
     "dep:toml",
+    "dep:toml_edit",
 ]
 
 # The enrollment generator is the host's: it reads the host's configuration.
@@ -138,6 +139,10 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_json = "1"
 # ⚠ `"0.8"` is `<0.9`. 0.8.23 is the line the ecosystem's other TOML readers hold.
 toml = { version = "0.8", optional = true }
+# A mount written live (ledger #4309) keeps the rest of its manifest byte for byte: comments,
+# order and the other mounts. The same line `toml` 0.8 parses with; MIT OR Apache-2.0, as this
+# crate.
+toml_edit = { version = "0.22", optional = true }
 # Admission's validator, LINKED and called by the host itself (`validate_report`), never a
 # sub-request to `urn:shacl:validate`: a door that bound the validator for admission's sake
 # offered it to every enrolled participant, since it declares no capability (ledger #1266).

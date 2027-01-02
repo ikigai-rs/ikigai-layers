@@ -27,7 +27,8 @@ grants.json and clients.json into --out (default: <config dir>), each atomically
 The participants layers.toml's join.count_readers names gain urn:cap:layers:read:join-count,
 listed as count-reader lines; a name that is no participant, or a joined identity, is refused.
 The participants layers.toml's [admin] table names gain its capabilities (read = [...] gives
-urn:cap:layers:admin:read), listed as admin lines, and no manifest may grant one.
+urn:cap:layers:admin:read; collab = { <collab> = [...] } gives
+urn:cap:layers:admin:collab:name:<collab>), listed as admin lines, and no manifest may grant one.
 A <config dir> that is missing or holds no manifest is refused and nothing is written.
 --check verifies the configuration and prints what would be written, writing nothing.
 A manifest that mounts another collaboration's layer is refused and nothing is written.

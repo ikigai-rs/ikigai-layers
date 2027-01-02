@@ -18,6 +18,9 @@
 //! - **Feeds, the participants graphs, `urn:layers:me`, manifests and the configuration
 //!   resources are live**: a feed waits on the next
 //!   event, and the config reads are re-read per request because enrollment is live.
+//! - **The manifest and mount writes are fired with `check=true`** (ledger #4309): against the
+//!   revision now, with a body the host accepts, so every check runs and nothing is written.
+//!   `tests/admin_write.rs` pins what they write, who may, and every refusal.
 //! - **`take` is not fired at all** (opted out): it is destructive, removing a tuple and
 //!   writing a receipt. `tests/tuplespace.rs` pins `take`'s `text/turtle` tuple under a principal, and both
 //!   verbs' exact capabilities.
@@ -107,6 +110,7 @@ fn suite(
     entry_ids: &[(String, String)],
     receipt: &str,
 ) -> Suite {
+    let revision = ikigai_layers::config::revision(f.config.path()).expect("the revision");
     let mut suite = Suite::new()
         .vocabulary(ikigai_layers::rdf::VOCABULARY)
         .host_named_space(SPACE_LABEL, Arc::new(ikigai_layers::space(&f.host)))
@@ -141,6 +145,34 @@ fn suite(
             Probe::new("layers-admin-mount", Verb::Source)
                 .binding("collab", "bobby")
                 .binding("layer", "talk"),
+        )
+        // The writes (ledger #4309) are probed with a body the host accepts, against the
+        // revision now, and check=true: everything but the writing runs, and nothing is
+        // written. tests/admin_write.rs pins what they write.
+        .fixture(
+            Probe::new("layers-admin-collab", Verb::Sink)
+                .binding("collab", "bobby")
+                .arg("content", BOBBY_TOML)
+                .arg("if", revision.clone())
+                .arg("check", "true"),
+        )
+        .fixture(
+            Probe::new("layers-admin-mount", Verb::Sink)
+                .binding("collab", "chris")
+                .binding("layer", "notes")
+                .arg(
+                    "content",
+                    "chris = [\"read\", \"feed\", \"say\"]\nbrian = [\"read\"]\n",
+                )
+                .arg("if", revision.clone())
+                .arg("check", "true"),
+        )
+        .fixture(
+            Probe::new("layers-admin-mount", Verb::Delete)
+                .binding("collab", "chris")
+                .binding("layer", "notes")
+                .arg("content", format!("revision {revision}"))
+                .arg("check", "true"),
         )
         .fixture(Probe::new("layers-admin-enrollment", Verb::Source).binding(
             "fingerprint",

@@ -28,6 +28,78 @@ pub struct Applied {
     pub restart_needed: bool,
 }
 
+/// What a checked change did, or would do ([`Host::change`]).
+#[derive(Debug)]
+pub struct Outcome {
+    /// The revision after the change: the current one when nothing was written.
+    pub revision: String,
+    /// The change touched a layer or document. Restart the door to serve it.
+    pub restart_needed: bool,
+    /// The files the change gave new contents, relative to the configuration directory.
+    /// Empty: the change would change nothing, and nothing was written.
+    pub changed: Vec<String>,
+    /// Grant name → scopes, derived from the configuration on disk before the change. Not
+    /// read from `grants.json`, which a hand edit or damage may have left different.
+    pub grants_before: BTreeMap<String, Vec<String>>,
+    /// Grant name → scopes, derived from the staged configuration: what `grants.json` holds
+    /// once the change is written.
+    pub grants_after: BTreeMap<String, Vec<String>>,
+    /// Whether anything was written: false for a check, or a change that changes nothing.
+    pub written: bool,
+}
+
+/// What kind of refusal a change met, given where it is raised, never read from its sentence
+/// (ledger #4309).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    /// The revision the caller named is not the current one. Read it again.
+    Stale,
+    /// Another writer holds the configuration. Trying again is safe.
+    Busy,
+    /// The check refused what the caller gave: the host's open would refuse it too.
+    Refused,
+    /// The host could not do it: its files, links, permissions or journal. The caller's
+    /// request is not at fault.
+    Host,
+}
+
+/// A refused [`Host::change`]: the host's own sentence, and its [`ChangeKind`].
+#[derive(Debug)]
+pub struct ChangeError {
+    /// Where the refusal was raised.
+    pub kind: ChangeKind,
+    /// The host's sentence.
+    pub message: String,
+}
+
+impl std::fmt::Display for ChangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        ConfigError(self.message.clone()).fmt(f)
+    }
+}
+
+impl std::error::Error for ChangeError {}
+
+impl From<ChangeError> for ConfigError {
+    fn from(e: ChangeError) -> Self {
+        ConfigError(e.message)
+    }
+}
+
+trait Kinded<T> {
+    fn kind(self, kind: ChangeKind) -> std::result::Result<T, ChangeError>;
+}
+
+impl<T> Kinded<T> for Result<T> {
+    fn kind(self, kind: ChangeKind) -> std::result::Result<T, ChangeError> {
+        self.map_err(|e| ChangeError { kind, message: e.0 })
+    }
+}
+
+fn refused<T>(kind: ChangeKind, message: String) -> std::result::Result<T, ChangeError> {
+    Err(ChangeError { kind, message })
+}
+
 pub(crate) struct Snapshot {
     revision: String,
     files: BTreeMap<String, [u8; 32]>,
@@ -92,8 +164,8 @@ impl<T> At<T> for io::Result<T> {
 
 // Lock the stable directory inode, never a file we are about to replace.
 #[cfg(unix)]
-fn acquire(dir: &Path, shared: bool) -> Result<File> {
-    let file = File::open(dir).at(dir)?;
+fn acquire(dir: &Path, shared: bool) -> std::result::Result<File, ChangeError> {
+    let file = File::open(dir).at(dir).kind(ChangeKind::Host)?;
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
         let result = if shared {
@@ -107,22 +179,23 @@ fn acquire(dir: &Path, shared: bool) -> Result<File> {
                 std::thread::sleep(std::time::Duration::from_millis(10))
             }
             Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(ConfigError(
+                return refused(
+                    ChangeKind::Busy,
                     "another program is writing the configuration. Trying again is safe".into(),
-                ))
+                )
             }
             Err(e) => {
-                return Err(ConfigError(format!(
-                    "cannot lock configuration {}: {e}",
-                    dir.display()
-                )))
+                return refused(
+                    ChangeKind::Host,
+                    format!("cannot lock configuration {}: {e}", dir.display()),
+                )
             }
         }
     }
 }
 
 #[cfg(not(unix))]
-fn acquire(dir: &Path, shared: bool) -> Result<File> {
+fn acquire(dir: &Path, shared: bool) -> std::result::Result<File, ChangeError> {
     let path = dir.join(".configuration.lock");
     let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
     #[cfg(windows)]
@@ -158,11 +231,19 @@ fn acquire(dir: &Path, shared: bool) -> Result<File> {
                             continue
                         }
                         Err(e) => {
-                            return Err(ConfigError(format!("cannot open configuration lock: {e}")))
+                            return refused(
+                                ChangeKind::Host,
+                                format!("cannot open configuration lock: {e}"),
+                            )
                         }
                     }
                 }
-                Err(e) => return Err(ConfigError(format!("cannot open configuration lock: {e}"))),
+                Err(e) => {
+                    return refused(
+                        ChangeKind::Host,
+                        format!("cannot open configuration lock: {e}"),
+                    )
+                }
             }
         }
     };
@@ -173,7 +254,8 @@ fn acquire(dir: &Path, shared: bool) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(&path)
-        .at(&path)?;
+        .at(&path)
+        .kind(ChangeKind::Host)?;
     loop {
         let result = if shared {
             file.try_lock_shared()
@@ -186,25 +268,26 @@ fn acquire(dir: &Path, shared: bool) -> Result<File> {
                 std::thread::sleep(std::time::Duration::from_millis(10))
             }
             Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(ConfigError(
+                return refused(
+                    ChangeKind::Busy,
                     "another program is writing the configuration. Trying again is safe".into(),
-                ))
+                )
             }
             Err(e) => {
-                return Err(ConfigError(format!(
-                    "cannot lock configuration {}: {e}",
-                    dir.display()
-                )))
+                return refused(
+                    ChangeKind::Host,
+                    format!("cannot lock configuration {}: {e}", dir.display()),
+                )
             }
         }
     }
 }
 
 pub(crate) fn lock(dir: &Path) -> Result<File> {
-    acquire(dir, false)
+    Ok(acquire(dir, false)?)
 }
 pub(crate) fn lock_shared(dir: &Path) -> Result<File> {
-    acquire(dir, true)
+    Ok(acquire(dir, true)?)
 }
 
 /// Serialize configuration writers and finish any published change before writing.
@@ -297,46 +380,73 @@ impl Host {
     /// A stale revision, a hand edit or a failed check leaves the configuration untouched.
     /// On an I/O failure after manifest publication, reopen the host to finish the change.
     pub async fn apply_change(&self, expected: &str, writes: &[(&str, &str)]) -> Result<Applied> {
+        let outcome = self
+            .change(expected, writes, false)
+            .await
+            .map_err(ConfigError::from)?;
+        Ok(Applied {
+            revision: outcome.revision,
+            restart_needed: outcome.restart_needed,
+        })
+    }
+
+    /// [`Host::apply_change`], reporting what changed (ledger #4309). With `check_only`, runs
+    /// every step up to the writing, the same code path, and writes nothing. A change that
+    /// changes no file writes nothing either, the derived pair included.
+    ///
+    /// # Errors
+    /// As [`Host::apply_change`], each refusal with the [`ChangeKind`] of where it was raised.
+    pub async fn change(
+        &self,
+        expected: &str,
+        writes: &[(&str, &str)],
+        check_only: bool,
+    ) -> std::result::Result<Outcome, ChangeError> {
+        use ChangeKind::{Host as Own, Refused, Stale};
         let mut snapshot = self.configuration.lock().await;
         let dir = self.config_dir();
-        let _lock = lock_for_write(dir)?;
+        let _lock = acquire(dir, false)?;
+        recover(dir).kind(Own)?;
         let mut names = BTreeSet::new();
         for &(name, _) in writes {
             if !writable(name) || !names.insert(name) {
-                return Err(ConfigError(format!("give each writable configuration file once: `{name}` is not writable or was repeated")));
+                return refused(Refused, format!("give each writable configuration file once: `{name}` is not writable or was repeated"));
             }
         }
         for &name in names.iter().chain(["grants.json", "clients.json"].iter()) {
-            check_target(dir, name)?;
+            check_target(dir, name).kind(Own)?;
         }
-        snapshot.check(dir)?;
+        snapshot.check(dir).kind(Own)?;
         if expected != snapshot.revision {
-            return Err(ConfigError(format!(
-                "if={expected} is stale. The current revision is {}. Read the configuration again before writing",
-                snapshot.revision
-            )));
+            return refused(
+                Stale,
+                format!(
+                    "if={expected} is stale. The current revision is {}. Read the configuration again before writing",
+                    snapshot.revision
+                ),
+            );
         }
         // A file the revision did not cover cannot safely be overwritten.
         for &name in &names {
             let path = dir.join(name);
-            if !snapshot.files.contains_key(name) && path.try_exists().at(&path)? {
-                return Err(ConfigError(format!("`{name}` already exists outside the configuration revision. Choose another name")));
+            if !snapshot.files.contains_key(name) && path.try_exists().at(&path).kind(Own)? {
+                return refused(Refused, format!("`{name}` already exists outside the configuration revision. Choose another name"));
             }
         }
-        let mut journal = Journal::new(dir)?;
+        let mut journal = Journal::new(dir).kind(Own)?;
         let stage = journal.path.join("files");
         for (name, digest) in &snapshot.files {
             if !names.contains(name.as_str()) {
                 let path = dir.join(name);
-                let bytes = fs::read(&path).at(&path)?;
+                let bytes = fs::read(&path).at(&path).kind(Own)?;
                 if &<[u8; 32]>::from(Sha256::digest(&bytes)) != digest {
-                    return Err(ConfigError(format!("`{name}` changed while staging. Reload the host or undo the edit before writing")));
+                    return refused(Own, format!("`{name}` changed while staging. Reload the host or undo the edit before writing"));
                 }
-                put(&stage.join(name), &bytes)?;
+                put(&stage.join(name), &bytes).kind(Own)?;
             }
         }
         for &(name, text) in writes {
-            put(&stage.join(name), text.as_bytes())?;
+            put(&stage.join(name), text.as_bytes()).kind(Own)?;
         }
         let stage_error = |e: ConfigError| {
             let missing = e.0.contains("No such file or directory") || e.0.contains("os error 2");
@@ -349,7 +459,16 @@ impl Host {
             }
             ConfigError(message)
         };
-        let config = config::Config::load(&stage).map_err(stage_error)?;
+        let at_home = |e: &ConfigError| {
+            e.0.replace(&stage.to_string_lossy().to_string(), &dir.to_string_lossy())
+        };
+        let grants_before = config::Config::load(dir)
+            .and_then(|current| crate::grants::derive_loaded(&current))
+            .map(|enrollment| enrollment.grants)
+            .unwrap_or_default();
+        let config = config::Config::load(&stage)
+            .map_err(stage_error)
+            .kind(Refused)?;
         {
             let committed = self.committed_layers.read().expect("committed layers lock");
             for (name, layer) in &config.layers {
@@ -359,53 +478,82 @@ impl Host {
                         || layer.lobby != def.lobby
                         || layer.join != def.join
                     {
-                        return Err(ConfigError(format!("layer `{name}` cannot change its model, feed, lobby or join role. Create a new layer")));
+                        return refused(Refused, format!("layer `{name}` cannot change its model, feed, lobby or join role. Create a new layer"));
                     }
                 }
             }
         }
-        check_config(&config, dir).await.map_err(stage_error)?;
-        let enrollment = crate::grants::derive_loaded(&config).map_err(stage_error)?;
-        let next = Snapshot::read(&stage).map_err(stage_error)?;
+        if let Err(e) = check_config(&config, dir).await {
+            // The check also reads the host's own key files, which no write names. What the
+            // configuration is refused for already, without this write, is the host's.
+            let already = match config::Config::load(dir) {
+                Ok(current) => check_config(&current, dir).await.err(),
+                Err(_) => None,
+            };
+            return match already {
+                Some(now) if now.0 == at_home(&e) => refused(Own, now.0),
+                _ => Err(stage_error(e)).kind(Refused),
+            };
+        }
+        let enrollment = crate::grants::derive_loaded(&config)
+            .map_err(stage_error)
+            .kind(Refused)?;
+        let next = Snapshot::read(&stage).map_err(stage_error).kind(Refused)?;
         let mut changed = Vec::new();
         for name in names {
             if !next.files.contains_key(name) {
-                return Err(ConfigError(format!(
-                    "`{name}` is not a document named by a layer"
-                )));
+                return refused(
+                    Refused,
+                    format!("`{name}` is not a document named by a layer"),
+                );
             }
             if snapshot.files.get(name) != next.files.get(name) {
                 changed.push(name);
             }
         }
         let restart_needed = changed.iter().any(|name| name.starts_with("layers/"));
-        let _ = enrollment; // Validate derivation before publishing; derive again after recovery.
-        for &name in &changed {
-            check_target(dir, name)?;
+        // Validated before publishing; derived again after recovery.
+        let grants_after = enrollment.grants;
+        if check_only || changed.is_empty() {
+            return Ok(Outcome {
+                revision: snapshot.revision.clone(),
+                restart_needed: restart_needed && !changed.is_empty(),
+                changed: changed.into_iter().map(String::from).collect(),
+                grants_before,
+                grants_after,
+                written: false,
+            });
         }
-        snapshot.check(dir)?;
+        for &name in &changed {
+            check_target(dir, name).kind(Own)?;
+        }
+        snapshot.check(dir).kind(Own)?;
         for name in changed
             .iter()
             .copied()
             .chain(["grants.json", "clients.json"])
         {
-            probe_parent(dir, name, &mut journal)?;
+            probe_parent(dir, name, &mut journal).kind(Own)?;
         }
-        journal.publish(dir, &snapshot, &changed)?;
+        journal.publish(dir, &snapshot, &changed).kind(Own)?;
         if let Err(error) = replay(dir, &journal.path, true) {
             if !journal.path.exists() {
                 journal.published = false;
             }
-            return Err(error);
+            return Err(error).kind(Own);
         }
         *self
             .committed_layers
             .write()
             .expect("committed layers lock") = config.layers;
         *snapshot = next;
-        Ok(Applied {
+        Ok(Outcome {
             revision: snapshot.revision.clone(),
             restart_needed,
+            changed: changed.into_iter().map(String::from).collect(),
+            grants_before,
+            grants_after,
+            written: true,
         })
     }
 }

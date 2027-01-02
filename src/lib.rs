@@ -46,6 +46,9 @@
 //! urn:layers:{layer,shape,context,scheme,collab,participant,enrollment}[:…]
 //!                                   Source  the configuration's files, as written layers:admin:read
 //! urn:layers:{grant,client,revision} Source the derived grants, clients, revision layers:admin:read
+//! urn:layers:collab:name:{collab}  Sink    replace one manifest, if=<revision>  layers:admin:collab:name:{collab}
+//! urn:layers:collab:name:{collab}:mount:layer:{layer}
+//!                                   Sink, Delete  write or remove one [[mount]]   layers:admin:collab:name:{collab}
 //! urn:layers:participant:name:{name} Exists whether a name is in use       say:{grants} (the controller)
 //! urn:collab:{name}                 Source  a manifest                        collab:read:{name}
 //! urn:collab:{name}:participants    Source  who takes part in it              collab:read:{name}
