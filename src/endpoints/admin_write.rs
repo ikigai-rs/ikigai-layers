@@ -10,12 +10,16 @@
 //! the `[admin]` table of `layers.toml` gives, names `if=<revision>` and goes through
 //! [`Host::change`], the staged check [`Host::apply_change`] runs, with no check of its own:
 //! a refusal is the host's own sentence. `check=true` runs every step up to the writing and
-//! writes nothing. A mount write edits the manifest with `toml_edit`, so comments, order and
-//! the other mounts stay byte for byte.
+//! writes nothing. A mount write edits the manifest with `toml_edit`, so comments, order,
+//! line ends, a byte order mark and the other mounts stay byte for byte.
+//!
+//! A refusal's kind is where [`Host::change`] raised it ([`ChangeKind`]), never read from its
+//! words: a stale revision is Conflict, another writer Unavailable, a body the check refuses
+//! InvalidArgument on `content`, and a failure of the host itself Endpoint.
 
 use super::*;
 
-use crate::change::Outcome;
+use crate::change::{ChangeError, ChangeKind, Outcome};
 use crate::config::{admin_collab_cap, CAP_ADMIN_COLLAB_PREFIX};
 
 use super::admin::{collab_resource, mount_resource, REVISION};
@@ -117,7 +121,8 @@ pub(super) async fn invoke(
 ) -> Result<Representation> {
     let binding = |name: &str| inv.bindings.get(name).unwrap_or_default().to_string();
     let collab = binding("collab");
-    // The token first: a refusal names nothing the caller may not read.
+    // The token first: without it, a refusal names nothing but the capability it needs. A
+    // holder's refusals can name layers, participants and the configuration directory's path.
     let cap = admin_collab_cap(&collab);
     if !inv.capability.allows(&cap) {
         return Err(Error::Denied(
@@ -215,28 +220,71 @@ pub(super) async fn invoke(
     Ok(answer(&face, &resource, &outcome, check))
 }
 
-/// The host's sentence, as the kind of refusal it is.
-fn refusal(e: crate::config::ConfigError) -> Error {
-    let message = e.0;
-    if message.contains("is stale")
-        || message.contains("changed on disk")
-        || message.contains("changed while staging")
-        || message.contains("another program is writing")
-    {
-        Error::Conflict(message)
-    } else {
-        Error::InvalidArgument {
-            name: "content".into(),
-            detail: message,
-        }
+/// The host's sentence, as the kind of refusal it is, given where it was raised.
+fn refusal(e: ChangeError) -> Error {
+    let message = said(&e.message);
+    match e.kind {
+        ChangeKind::Stale => Error::Conflict(message),
+        ChangeKind::Busy => Error::Unavailable(message),
+        ChangeKind::Refused => bad_body(message),
+        ChangeKind::Host => Error::Endpoint(message),
     }
 }
 
-fn bad_body(detail: impl Into<String>) -> Error {
+fn bad_body(detail: impl AsRef<str>) -> Error {
     Error::InvalidArgument {
         name: "content".into(),
-        detail: detail.into(),
+        detail: said(detail.as_ref()),
     }
+}
+
+/// The longest line a refusal repeats, as the shape refusals cut theirs.
+const SAID_LINE: usize = 500;
+
+/// A refusal as it may be shown: control characters and the invisible characters that
+/// reorder or hide text written as `\u{…}`, and each line cut at [`SAID_LINE`] characters.
+/// A refusal repeats what the caller sent, which may be any length and hold any character.
+fn said(text: &str) -> String {
+    text.split('\n')
+        .map(|line| {
+            let mut out = String::new();
+            for (shown, c) in line.chars().enumerate() {
+                if shown == SAID_LINE {
+                    out.push('…');
+                    break;
+                }
+                if (c.is_control() && c != '\t') || invisible(c) {
+                    out.push_str(&format!("\\u{{{:x}}}", c as u32));
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The format characters that change how the text around them reads without being seen:
+/// bidirectional marks, embeddings, overrides and isolates, zero-width characters, the byte
+/// order mark and the soft hyphen.
+fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+    )
+}
+
+/// Whether a body is JSON (an object) rather than TOML.
+fn is_json(text: &str) -> bool {
+    text.trim_start().starts_with('{')
 }
 
 /// The body, bounded in size and nesting before any parser sees it.
@@ -253,7 +301,7 @@ fn body<'a>(inv: &'a Invocation<'_>) -> Result<&'a str> {
         )));
     }
     let text = std::str::from_utf8(bytes).map_err(|_| bad_body("the body is not UTF-8"))?;
-    if nesting(text) > MAX_WRITE_NESTING {
+    if nesting(text, !is_json(text)) > MAX_WRITE_NESTING {
         return Err(bad_body(format!(
             "the body nests arrays and tables deeper than {MAX_WRITE_NESTING} \
              (MAX_WRITE_NESTING): a manifest nests two deep"
@@ -262,40 +310,128 @@ fn body<'a>(inv: &'a Invocation<'_>) -> Result<&'a str> {
     Ok(text)
 }
 
-/// How deep brackets and braces nest outside strings: the bound checked before parsing.
-fn nesting(text: &str) -> usize {
+/// How deep brackets and braces nest outside strings and, for TOML, outside comments: the
+/// bound checked before any parser runs. A TOML string is `"…"` or `'…'`, or either tripled
+/// over several lines, and a comment runs from `#` to the end of its line; a JSON string is
+/// `"…"` alone.
+fn nesting(text: &str, toml: bool) -> usize {
     let (mut depth, mut deepest) = (0usize, 0usize);
-    let mut quote: Option<char> = None;
+    // The open string's quote, and whether it is tripled.
+    let mut quote: Option<(char, bool)> = None;
+    let mut comment = false;
     let mut escaped = false;
-    for c in text.chars() {
-        if let Some(q) = quote {
+    let chars: Vec<char> = text.chars().collect();
+    let tripled =
+        |i: usize, q: char| toml && chars.get(i + 1) == Some(&q) && chars.get(i + 2) == Some(&q);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if comment {
+            comment = c != '\n';
+        } else if let Some((q, triple)) = quote {
             if escaped {
                 escaped = false;
             } else if c == '\\' && q == '"' {
                 escaped = true;
-            } else if c == q {
+            } else if c == q && (!triple || tripled(i, q)) {
                 quote = None;
+                if triple {
+                    i += 2;
+                }
             }
-            continue;
-        }
-        match c {
-            '"' | '\'' => quote = Some(c),
-            '[' | '{' => {
-                depth += 1;
-                deepest = deepest.max(depth);
+        } else {
+            match c {
+                '#' if toml => comment = true,
+                '"' => quote = Some((c, false)),
+                '\'' if toml => quote = Some((c, false)),
+                '[' | '{' => {
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                }
+                ']' | '}' => depth = depth.saturating_sub(1),
+                _ => (),
             }
-            ']' | '}' => depth = depth.saturating_sub(1),
-            _ => (),
+            if let Some((q, _)) = quote {
+                if tripled(i, q) {
+                    quote = Some((q, true));
+                    i += 2;
+                }
+            }
         }
+        i += 1;
     }
     deepest
 }
 
-/// The body as TOML: TOML itself, or JSON with the same keys.
+/// A JSON value whose every object names each key once: JSON itself allows a repeated key
+/// and keeps the last, where TOML refuses one.
+struct Unique(serde_json::Value);
+
+impl<'de> serde::Deserialize<'de> for Unique {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        d.deserialize_any(UniqueVisitor)
+    }
+}
+
+struct UniqueVisitor;
+
+impl<'de> serde::de::Visitor<'de> for UniqueVisitor {
+    type Value = Unique;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+    fn visit_bool<E>(self, v: bool) -> std::result::Result<Unique, E> {
+        Ok(Unique(v.into()))
+    }
+    fn visit_i64<E>(self, v: i64) -> std::result::Result<Unique, E> {
+        Ok(Unique(v.into()))
+    }
+    fn visit_u64<E>(self, v: u64) -> std::result::Result<Unique, E> {
+        Ok(Unique(v.into()))
+    }
+    fn visit_f64<E>(self, v: f64) -> std::result::Result<Unique, E> {
+        Ok(Unique(v.into()))
+    }
+    fn visit_str<E>(self, v: &str) -> std::result::Result<Unique, E> {
+        Ok(Unique(v.into()))
+    }
+    fn visit_unit<E>(self) -> std::result::Result<Unique, E> {
+        Ok(Unique(serde_json::Value::Null))
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+        self,
+        mut seq: A,
+    ) -> std::result::Result<Unique, A::Error> {
+        let mut items = Vec::new();
+        while let Some(Unique(item)) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(Unique(items.into()))
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> std::result::Result<Unique, A::Error> {
+        let mut object = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if object.contains_key(&key) {
+                return Err(serde::de::Error::custom(format!(
+                    "an object names the key `{key}` twice; name each key once"
+                )));
+            }
+            let Unique(value) = map.next_value()?;
+            object.insert(key, value);
+        }
+        Ok(Unique(object.into()))
+    }
+}
+
+/// The body as TOML: TOML itself, or JSON with the same keys, each named once.
 fn body_table(inv: &Invocation<'_>) -> Result<toml::Table> {
     let text = body(inv)?;
-    if text.trim_start().starts_with('{') {
-        let json: serde_json::Value = serde_json::from_str(text)
+    if is_json(text) {
+        let Unique(json) = serde_json::from_str(text)
             .map_err(|e| bad_body(format!("the body is not JSON: {e}")))?;
         toml::Table::try_from(json).map_err(|e| bad_body(format!("the body has no TOML form: {e}")))
     } else {
@@ -308,16 +444,112 @@ fn body_table(inv: &Invocation<'_>) -> Result<toml::Table> {
 fn manifest_text(inv: &Invocation<'_>) -> Result<String> {
     let text = body(inv)?;
     let table = body_table(inv)?;
-    if text.trim_start().starts_with('{') {
+    if is_json(text) {
         toml::to_string(&table).map_err(|e| bad_body(format!("the body has no TOML form: {e}")))
     } else {
         Ok(text.to_string())
     }
 }
 
+/// How a manifest's text is written around its TOML: a byte order mark, and CRLF line ends
+/// on every line. A mount write puts both back.
+struct Form {
+    bom: bool,
+    crlf: bool,
+}
+
+impl Form {
+    fn of(text: &str) -> (Self, String) {
+        let bom = text.starts_with('\u{feff}');
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let lines = text.matches('\n').count();
+        let crlf = lines > 0 && text.matches("\r\n").count() == lines;
+        let text = if crlf {
+            text.replace("\r\n", "\n")
+        } else {
+            text.to_string()
+        };
+        (Self { bom, crlf }, text)
+    }
+
+    fn put_back(&self, text: String) -> String {
+        let text = if self.crlf {
+            text.replace('\n', "\r\n")
+        } else {
+            text
+        };
+        if self.bom {
+            format!("\u{feff}{text}")
+        } else {
+            text
+        }
+    }
+}
+
+/// Every table's position in the document, each of an array of tables' included.
+fn positions(root: &toml_edit::Table) -> Vec<usize> {
+    root.iter()
+        .flat_map(|(_, item)| match item {
+            toml_edit::Item::Table(t) => vec![t.position()],
+            toml_edit::Item::ArrayOfTables(a) => a.iter().map(toml_edit::Table::position).collect(),
+            _ => vec![],
+        })
+        .flatten()
+        .collect()
+}
+
+fn prefix_of(decor: &toml_edit::Decor) -> String {
+    decor
+        .prefix()
+        .and_then(toml_edit::RawString::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The manifest as a document to edit, its mounts as `[[mount]]` tables. The host also
+/// accepts `mount = []`, which becomes no `mount`, and a list of inline tables, which become
+/// `[[mount]]` tables after the file's other tables, the comment above `mount` heading the
+/// first.
 fn parse_document(file: &str, text: &str) -> Result<toml_edit::DocumentMut> {
-    text.parse::<toml_edit::DocumentMut>()
-        .map_err(|e| Error::Endpoint(format!("{file} does not parse as TOML: {e}")))
+    let mut document = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| Error::Endpoint(said(&format!("{file} does not parse as TOML: {e}"))))?;
+    let root = document.as_table_mut();
+    let Some((key, toml_edit::Item::Value(toml_edit::Value::Array(array)))) =
+        root.get_key_value("mount")
+    else {
+        return Ok(document);
+    };
+    let mut tables = Vec::new();
+    for value in array.iter() {
+        let Some(inline) = value.as_inline_table() else {
+            return Err(Error::Endpoint(format!(
+                "{file}: `mount` is neither [[mount]] tables nor a list of inline tables"
+            )));
+        };
+        tables.push(inline.clone().into_table());
+    }
+    let heading = prefix_of(key.leaf_decor());
+    let after = positions(root).into_iter().max().map_or(0, |p| p + 1);
+    root.remove("mount");
+    if tables.is_empty() {
+        return Ok(document);
+    }
+    let alone = root.is_empty();
+    let mut mounts = toml_edit::ArrayOfTables::new();
+    for (i, mut table) in tables.into_iter().enumerate() {
+        table.set_implicit(false);
+        table.set_position(after + i);
+        let prefix = match i {
+            0 if !heading.is_empty() => heading.clone(),
+            0 if alone => String::new(),
+            _ => "\n".into(),
+        };
+        table.decor_mut().set_prefix(prefix);
+        mounts.push(table);
+    }
+    root.insert("mount", toml_edit::Item::ArrayOfTables(mounts));
+    Ok(document)
 }
 
 fn mount_layer(table: &toml_edit::Table) -> Option<&str> {
@@ -336,6 +568,17 @@ fn put_mount(file: &str, current: &str, layer: &str, mut body: toml::Table) -> R
             )))
         }
     }
+    for (key, value) in &body {
+        let verbs = value
+            .as_array()
+            .is_some_and(|list| list.iter().all(toml::Value::is_str));
+        if !verbs {
+            return Err(bad_body(format!(
+                "`{key}` in the body is not a list of verbs: each key of a mount but `layer` \
+                 names a participant and takes a list of verbs, such as {key} = [\"read\"]"
+            )));
+        }
+    }
     // The mount as it is already: nothing to change, so the file stays as it is.
     let mut whole = body.clone();
     whole.insert("layer".into(), toml::Value::String(layer.into()));
@@ -349,8 +592,9 @@ fn put_mount(file: &str, current: &str, layer: &str, mut body: toml::Table) -> R
     if same {
         return Ok(current.to_string());
     }
-    // The mount's keys in the body's order, after its layer; a participant key is quoted
-    // when it has to be.
+    let (form, current) = Form::of(current);
+    // The mount's layer first, then its keys sorted by name, as the body's table holds them;
+    // a participant key is quoted when it has to be.
     let mut text = format!("layer = {}\n", toml::Value::String(layer.into()));
     for (key, value) in &body {
         let mut one = toml::Table::new();
@@ -363,18 +607,10 @@ fn put_mount(file: &str, current: &str, layer: &str, mut body: toml::Table) -> R
     let parsed = parse_document(file, &text)?;
     let mut table = parsed.as_table().clone();
     table.set_implicit(false);
-    let mut document = parse_document(file, current)?;
+    let mut document = parse_document(file, &current)?;
     let root = document.as_table_mut();
     // Where a new mount goes: after every table the file has now.
-    let last = root
-        .iter()
-        .flat_map(|(_, item)| match item {
-            toml_edit::Item::Table(t) => vec![t.position()],
-            toml_edit::Item::ArrayOfTables(a) => a.iter().map(toml_edit::Table::position).collect(),
-            _ => vec![],
-        })
-        .flatten()
-        .max();
+    let last = positions(root).into_iter().max();
     let mounts = root
         .entry("mount")
         .or_insert_with(|| toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
@@ -401,19 +637,24 @@ fn put_mount(file: &str, current: &str, layer: &str, mut body: toml::Table) -> R
             mounts.push(table);
         }
     }
-    Ok(document.to_string())
+    Ok(form.put_back(document.to_string()))
 }
 
-/// `current` without `layer`'s mount.
+/// `current` without `layer`'s mount. When that mount is the first thing in the file, the
+/// text above it up to its last blank line heads the whole file, and stays.
 fn delete_mount(collab: &str, file: &str, current: &str, layer: &str) -> Result<String> {
-    let mut document = parse_document(file, current)?;
+    let (form, current) = Form::of(current);
+    let mut document = parse_document(file, &current)?;
     let absent = || {
         Error::NotFound(format!(
             "collaboration `{collab}` mounts no layer `{layer}`: {file} has no [[mount]] with \
              layer = \"{layer}\", so there is nothing to remove"
         ))
     };
-    let mounts = document
+    let root = document.as_table_mut();
+    let has_values = root.iter().any(|(_, item)| item.is_value());
+    let first = positions(root).into_iter().min();
+    let mounts = root
         .get_mut("mount")
         .and_then(toml_edit::Item::as_array_of_tables_mut)
         .ok_or_else(absent)?;
@@ -421,11 +662,44 @@ fn delete_mount(collab: &str, file: &str, current: &str, layer: &str) -> Result<
         .iter()
         .position(|t| mount_layer(t) == Some(layer))
         .ok_or_else(absent)?;
+    let removed = mounts.get(index).expect("the mount found");
+    let heading = if !has_values && removed.position().is_some() && removed.position() == first {
+        let prefix = prefix_of(removed.decor());
+        prefix
+            .rfind("\n\n")
+            .map(|end| prefix[..end + 2].to_string())
+    } else {
+        None
+    };
     mounts.remove(index);
     if mounts.is_empty() {
         document.remove("mount");
     }
-    Ok(document.to_string())
+    if let Some(heading) = heading {
+        let root = document.as_table_mut();
+        let next = positions(root).into_iter().min();
+        let mut placed = false;
+        for (_, item) in root.iter_mut() {
+            let tables: Vec<&mut toml_edit::Table> = match item {
+                toml_edit::Item::Table(t) => vec![t],
+                toml_edit::Item::ArrayOfTables(a) => a.iter_mut().collect(),
+                _ => vec![],
+            };
+            for table in tables {
+                if !placed && table.position().is_some() && table.position() == next {
+                    let own = prefix_of(table.decor());
+                    let own = own.trim_start_matches('\n');
+                    table.decor_mut().set_prefix(format!("{heading}{own}"));
+                    placed = true;
+                }
+            }
+        }
+        if !placed {
+            let trailing = document.trailing().as_str().unwrap_or_default().to_string();
+            document.set_trailing(format!("{heading}{trailing}"));
+        }
+    }
+    Ok(form.put_back(document.to_string()))
 }
 
 /// What one grant gained and lost.
@@ -506,12 +780,31 @@ fn answer(face: &str, resource: &str, outcome: &Outcome, check: bool) -> Represe
 
 #[cfg(test)]
 mod tests {
-    use super::nesting;
+    use super::{nesting, said};
 
     #[test]
-    fn nesting_counts_brackets_outside_strings() {
-        assert_eq!(nesting("a = [\"[[[\"]"), 1);
-        assert_eq!(nesting("[[mount]]\nx = [1]"), 2);
-        assert_eq!(nesting(&"[".repeat(100)), 100);
+    fn nesting_counts_brackets_outside_strings_and_comments() {
+        assert_eq!(nesting("a = [\"[[[\"]", true), 1);
+        assert_eq!(nesting("[[mount]]\nx = [1]", true), 2);
+        assert_eq!(nesting(&"[".repeat(100), true), 100);
+        // A TOML comment hides no bracket after its line, whatever quote it holds.
+        let deep = format!("# it's\nx = {}{}", "[".repeat(20), "]".repeat(20));
+        assert_eq!(nesting(&deep, true), 20);
+        assert_eq!(nesting("x = ['[[']  # [[[\ny = [1]", true), 1);
+        // A tripled string ends at its tripled quote, not at a lone one inside.
+        assert_eq!(nesting("x = \"\"\"a\"[[\"\"\"\ny = [[1]]", true), 2);
+        assert_eq!(nesting("x = '''it's [[ '''\ny = [[1]]", true), 2);
+        // In JSON, `#` and `'` are no syntax.
+        assert_eq!(nesting("{\"#\": [[1]], \"'\": [2]}", false), 3);
+        assert_eq!(nesting("{\"a\": [[1]]} # '", false), 3);
+    }
+
+    #[test]
+    fn said_escapes_and_cuts() {
+        assert_eq!(said("a\u{202e}b\u{7}c\td"), "a\\u{202e}b\\u{7}c\td");
+        assert_eq!(said("x\ny"), "x\ny");
+        let long = said(&"x".repeat(1000));
+        assert_eq!(long.chars().count(), 501);
+        assert!(long.ends_with('…'));
     }
 }

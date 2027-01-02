@@ -184,9 +184,14 @@ presentation has not been evaluated here.
   removed=<capabilities or none>`` per grant that changed, ``revision <64 hex>``, a line
   beginning ``restart`` only when the door must be restarted, and ``check passed; nothing
   written`` for `check=true`; the JSON face holds the same facts. A refusal is the host's own
-  sentence, as `Host::apply_change` gives it, as Conflict (a stale `if=`), invalid argument (a
-  body the check refuses, a missing `if=`, which says to read `urn:layers:revision`, a body
-  over 256 KiB or nested deeper than 16) or denied (naming the capability needed).
+  sentence, as `Host::apply_change` gives it, of the kind set where it is raised: Conflict (a
+  stale `if=`), unavailable (another writer; trying again is safe), invalid argument (a body
+  the check refuses, a missing `if=`, which says to read `urn:layers:revision`, a body over
+  256 KiB or nested deeper than 16, a mount key that is not a list of verbs, naming the key),
+  denied (naming the capability needed) or an endpoint error (the host's own files, links or
+  permissions, never blamed on the body). A refusal that repeats the body cuts each line at
+  500 characters and writes control characters and invisible ones that reorder text as
+  ``\u{202e}``, so a screen reader and a terminal show what is there.
 - **Definitions refused at start** (`src/config.rs`): a layer whose `kind` is not one of the
   scheme's keys stops the host with a sentence naming the file, the value and every key it
   accepts: ``<dir>/layers/notes.toml: unknown kind `chat`: a layer's kind is one of talk,

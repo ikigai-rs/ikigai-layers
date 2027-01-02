@@ -2263,8 +2263,8 @@ pub const ADMIN_KEYS: &[(&str, &str)] = &[
 /// ```toml
 /// # layers.toml
 /// [admin]
-/// read = ["brian"]                  # urn:cap:layers:admin:read
-/// collab = { "bobby" = ["brian"] }  # urn:cap:layers:admin:collab:name:bobby
+/// read = ["alice"]                       # urn:cap:layers:admin:read
+/// collab = { "alice-team" = ["alice"] }  # urn:cap:layers:admin:collab:name:alice-team
 /// ```
 ///
 /// Absent, nobody administers, and no generated grant holds an `admin:` capability. Refused, so
@@ -2312,7 +2312,7 @@ pub fn load_admins(
             let Some(table) = value.as_table() else {
                 return err(format!(
                     "{at}: `admin.collab` is a table from a collaboration's name to a list of \
-                     participant names, such as collab = {{ \"bobby\" = [\"brian\"] }}; \
+                     participant names, such as collab = {{ \"alice-team\" = [\"alice\"] }}; \
                      nothing written"
                 ));
             };
@@ -2350,38 +2350,36 @@ fn admin_list(
     cap: &str,
     value: &toml::Value,
 ) -> Result<(), ConfigError> {
-    {
-        let not_a_list = || {
-            ConfigError(format!(
-                "{at}: `admin.{key}` is a list of participant names, such as {key} = \
-                 [\"brian\"]; nothing written"
-            ))
-        };
-        let names = value.as_array().ok_or_else(not_a_list)?;
-        for name in names {
-            let name = name.as_str().ok_or_else(not_a_list)?;
-            let participant = Participant::from_manifest_key(name)
-                .map_err(|e| ConfigError(format!("{at}: `admin.{key}`: {e}; nothing written")))?;
-            if let Some(fp) = participant.fingerprint() {
-                if joined.join(format!("{fp}.json")).exists() {
-                    return err(format!(
-                        "{at}: `admin.{key}` names `{name}`, a joined identity, and a joined \
-                         identity never administers: name a participant from participants.ttl \
-                         instead; nothing written"
-                    ));
-                }
-            }
-            if !participants.names(participant.iri()) {
+    let not_a_list = || {
+        ConfigError(format!(
+            "{at}: `admin.{key}` is a list of participant names, such as {key} = \
+             [\"alice\", \"bob\"]; nothing written"
+        ))
+    };
+    let names = value.as_array().ok_or_else(not_a_list)?;
+    for name in names {
+        let name = name.as_str().ok_or_else(not_a_list)?;
+        let participant = Participant::from_manifest_key(name)
+            .map_err(|e| ConfigError(format!("{at}: `admin.{key}`: {e}; nothing written")))?;
+        if let Some(fp) = participant.fingerprint() {
+            if joined.join(format!("{fp}.json")).exists() {
                 return err(format!(
-                    "{at}: `admin.{key}` names `{name}`, which is no participant in \
-                     participants.ttl: name a participant, or remove the entry; nothing written"
+                    "{at}: `admin.{key}` names `{name}`, a joined identity, and a joined \
+                     identity never administers: name a participant from participants.ttl \
+                     instead; nothing written"
                 ));
             }
-            admins
-                .entry(participant)
-                .or_default()
-                .insert(cap.to_string());
         }
+        if !participants.names(participant.iri()) {
+            return err(format!(
+                "{at}: `admin.{key}` names `{name}`, which is no participant in \
+                 participants.ttl: name a participant, or remove the entry; nothing written"
+            ));
+        }
+        admins
+            .entry(participant)
+            .or_default()
+            .insert(cap.to_string());
     }
     Ok(())
 }

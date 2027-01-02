@@ -28,7 +28,16 @@ an older release.
   nothing. The answer names each resource changed or unchanged, each grant's capabilities
   added and removed, the revision, and a restart only when one is needed.
 - `Host::change` is `Host::apply_change` reporting what changed, with a check-only mode on the
-  same path. A change that changes no file now writes nothing, the derived pair included.
+  same path. A change that changes no file now writes nothing, the derived pair included. Its
+  `ChangeError` says where a refusal was raised (`ChangeKind`: stale, busy, refused or host),
+  and a write answers by that kind, never by the words of the sentence: a failure of the host
+  itself, such as a read-only `collabs/` or a linked manifest, is an endpoint error, not the
+  caller's body.
+- A mount write takes a manifest the host accepts in any form: `mount = []` and a list of inline
+  tables become `[[mount]]` tables. It keeps CRLF line ends, a byte order mark, and the comment
+  that heads the file when the first mount is deleted. A JSON body that names a key twice is
+  refused, as TOML refuses it, and a refusal cuts each line at 500 characters and writes control
+  and invisible characters escaped.
 - `toml_edit` 0.22 (MIT OR Apache-2.0) is a new dependency of the `host` feature, to keep a
   manifest's comments and order when one mount is written.
 

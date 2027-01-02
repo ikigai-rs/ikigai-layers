@@ -701,3 +701,324 @@ fn the_whole_manifest_is_replaced_as_toml_or_json() {
     assert_eq!(config.collabs["chris"].mounts.len(), 2);
     assert_eq!(config.collabs["chris"].label.as_deref(), Some("Chris"));
 }
+
+// Second round (ledger #4309, 2027-01-01).
+
+/// Open the host again over `text` as chris's manifest.
+fn with_chris(f: &mut Fixture, text: &str) {
+    f.config.write("collabs/chris.toml", text);
+    f.reopen();
+}
+
+fn mounts_of(f: &Fixture, collab: &str) -> Vec<String> {
+    Config::load(f.config.path()).unwrap().collabs[collab]
+        .mounts
+        .iter()
+        .map(|m| m.layer.clone())
+        .collect()
+}
+
+#[test]
+fn an_empty_mount_array_takes_mount_writes() {
+    let mut f = fixture();
+    // As a JSON manifest stores it.
+    write(
+        &f,
+        Verb::Sink,
+        "urn:layers:collab:name:chris",
+        &[
+            ("content", r#"{"label": "Chris", "mount": []}"#),
+            ("if", &rev(&f)),
+        ],
+        &writer("chris"),
+    )
+    .unwrap();
+    for text in [None, Some("label = \"Chris\"\nmount = []\n")] {
+        if let Some(text) = text {
+            with_chris(&mut f, text);
+        }
+        let answer = write(
+            &f,
+            Verb::Sink,
+            CHRIS_NOTES,
+            &[("content", "chris = [\"read\"]\n"), ("if", &rev(&f))],
+            &writer("chris"),
+        )
+        .unwrap();
+        assert!(answer.starts_with("changed "), "{answer}");
+        assert_eq!(mounts_of(&f, "chris"), ["notes"]);
+        let written = file(&f, "collabs/chris.toml");
+        assert!(!written.contains("mount = ["), "{written}");
+        write(
+            &f,
+            Verb::Delete,
+            CHRIS_NOTES,
+            &[("if", &rev(&f))],
+            &writer("chris"),
+        )
+        .unwrap();
+        assert!(mounts_of(&f, "chris").is_empty());
+        // And a Delete of a mount the empty array does not hold is NotFound.
+        let refused = write(
+            &f,
+            Verb::Delete,
+            CHRIS_NOTES,
+            &[("if", &rev(&f))],
+            &writer("chris"),
+        )
+        .unwrap_err();
+        assert!(matches!(refused, Error::NotFound(_)), "{refused}");
+    }
+}
+
+#[test]
+fn inline_mount_tables_take_mount_writes() {
+    let mut f = fixture();
+    let inline = "# Chris\nmount = [\n  { layer = \"talk\", chris = [\"read\", \"feed\", \"say\"], brian = [\"read\", \"feed\", \"say\"] },\n  { layer = \"notes\", chris = [\"read\", \"feed\", \"say\"], brian = [\"read\"] },\n]\n";
+    with_chris(&mut f, inline);
+    write(
+        &f,
+        Verb::Delete,
+        CHRIS_NOTES,
+        &[("if", &rev(&f))],
+        &writer("chris"),
+    )
+    .expect("a Delete of an inline mount");
+    assert_eq!(mounts_of(&f, "chris"), ["talk"]);
+    assert!(file(&f, "collabs/chris.toml").starts_with("# Chris\n"));
+
+    with_chris(&mut f, inline);
+    write(
+        &f,
+        Verb::Sink,
+        CHRIS_NOTES,
+        &[("content", "chris = [\"read\"]\n"), ("if", &rev(&f))],
+        &writer("chris"),
+    )
+    .expect("a Sink over an inline mount");
+    assert_eq!(mounts_of(&f, "chris"), ["talk", "notes"]);
+    let config = Config::load(f.config.path()).unwrap();
+    assert_eq!(config.collabs["chris"].mounts[1].grants.len(), 1);
+}
+
+#[test]
+fn a_key_that_reads_like_a_stale_revision_is_the_callers_body() {
+    let f = fixture();
+    let refused = write(
+        &f,
+        Verb::Sink,
+        CHRIS_NOTES,
+        &[("content", "\"is stale\" = [\"read\"]\n"), ("if", &rev(&f))],
+        &writer("chris"),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(refused, Error::InvalidArgument { .. }),
+        "{refused}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_hosts_own_failures_are_the_hosts() {
+    let mut f = fixture();
+    // A linked manifest: the host reads it, and refuses to rename over the link.
+    let text = file(&f, "collabs/chris.toml");
+    f.config.write("elsewhere/chris.toml", &text);
+    let path = f.config.path().join("collabs/chris.toml");
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(f.config.path().join("elsewhere/chris.toml"), &path).unwrap();
+    f.reopen();
+    let refused = write(
+        &f,
+        Verb::Delete,
+        CHRIS_NOTES,
+        &[("if", &rev(&f))],
+        &writer("chris"),
+    )
+    .unwrap_err();
+    assert!(matches!(refused, Error::Endpoint(_)), "{refused}");
+    std::fs::remove_file(&path).unwrap();
+    f.config.write("collabs/chris.toml", &text);
+    f.reopen();
+
+    // A read-only collabs/ (as any user but root sees it).
+    use std::os::unix::fs::PermissionsExt;
+    let collabs = f.config.path().join("collabs");
+    std::fs::set_permissions(&collabs, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = collabs.join(".probe");
+    let writable = std::fs::write(&probe, "").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    let refused = write(
+        &f,
+        Verb::Delete,
+        CHRIS_NOTES,
+        &[("if", &rev(&f))],
+        &writer("chris"),
+    );
+    std::fs::set_permissions(&collabs, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !writable {
+        let refused = refused.unwrap_err();
+        assert!(matches!(refused, Error::Endpoint(_)), "{refused}");
+    }
+}
+
+#[test]
+fn line_ends_a_byte_order_mark_and_a_heading_comment_survive() {
+    let mut f = fixture();
+    let crlf = format!("\u{feff}{}", CHRIS_TOML.replace('\n', "\r\n"));
+    with_chris(&mut f, &crlf);
+    write(
+        &f,
+        Verb::Sink,
+        CHRIS_NOTES,
+        &[("content", "chris = [\"read\"]\n"), ("if", &rev(&f))],
+        &writer("chris"),
+    )
+    .unwrap();
+    let written = file(&f, "collabs/chris.toml");
+    assert!(written.starts_with('\u{feff}'), "{written:?}");
+    assert_eq!(
+        written.matches('\n').count(),
+        written.matches("\r\n").count(),
+        "{written:?}"
+    );
+    assert!(
+        written.contains("layer = \"notes\"\r\nchris = [\"read\"]\r\n"),
+        "{written:?}"
+    );
+    // A Delete too.
+    write(
+        &f,
+        Verb::Delete,
+        CHRIS_NOTES,
+        &[("if", &rev(&f))],
+        &writer("chris"),
+    )
+    .unwrap();
+    let written = file(&f, "collabs/chris.toml");
+    assert!(written.starts_with('\u{feff}'), "{written:?}");
+    assert_eq!(
+        written.matches('\n').count(),
+        written.matches("\r\n").count(),
+        "{written:?}"
+    );
+
+    // Deleting the first mount keeps the comment that heads the file.
+    let headed = format!("# Chris's collaboration\n# kept\n\n# the talk room\n{CHRIS_TOML}");
+    with_chris(&mut f, &headed);
+    write(
+        &f,
+        Verb::Delete,
+        "urn:layers:collab:name:chris:mount:layer:talk",
+        &[("if", &rev(&f))],
+        &writer("chris"),
+    )
+    .unwrap();
+    let written = file(&f, "collabs/chris.toml");
+    assert!(
+        written.starts_with("# Chris's collaboration\n# kept\n\n[[mount]]\nlayer = \"notes\"\n"),
+        "{written}"
+    );
+    assert!(!written.contains("talk"), "{written}");
+}
+
+#[test]
+fn a_comment_does_not_hide_nesting() {
+    let f = fixture();
+    let deep = format!(
+        "# it's\nchris = {}\"read\"{}\n",
+        "[".repeat(20),
+        "]".repeat(20)
+    );
+    let refused = write(
+        &f,
+        Verb::Sink,
+        CHRIS_NOTES,
+        &[("content", &deep), ("if", &rev(&f))],
+        &writer("chris"),
+    )
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("MAX_WRITE_NESTING"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_mount_value_that_is_no_list_of_verbs_is_named() {
+    let f = fixture();
+    for body in [
+        "chris = [\"read\"]\n[brian]\nx = 1\n",
+        r#"{"chris": ["read"], "brian": {"x": 1}}"#,
+        "chris = [\"read\"]\nbrian = [1]\n",
+    ] {
+        let refused = write(
+            &f,
+            Verb::Sink,
+            CHRIS_NOTES,
+            &[("content", body), ("if", &rev(&f))],
+            &writer("chris"),
+        )
+        .unwrap_err();
+        let said = refused.to_string();
+        assert!(matches!(refused, Error::InvalidArgument { .. }), "{said}");
+        assert!(
+            said.contains("`brian`") && said.contains("list of verbs"),
+            "{body}: {said}"
+        );
+        assert!(!said.contains("layer `"), "{said}");
+    }
+}
+
+#[test]
+fn json_that_names_a_key_twice_is_refused() {
+    let f = fixture();
+    let before = files(&f);
+    for (iri, body) in [
+        (
+            CHRIS_NOTES,
+            r#"{"chris": ["read"], "chris": ["read", "say"]}"#,
+        ),
+        (
+            "urn:layers:collab:name:chris",
+            r#"{"mount": [{"layer": "notes", "layer": "talk", "chris": ["read"]}]}"#,
+        ),
+    ] {
+        let refused = write(
+            &f,
+            Verb::Sink,
+            iri,
+            &[("content", body), ("if", &rev(&f))],
+            &writer("chris"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(refused, Error::InvalidArgument { .. }),
+            "{refused}"
+        );
+        assert!(refused.to_string().contains("twice"), "{refused}");
+    }
+    assert_eq!(files(&f), before);
+}
+
+#[test]
+fn a_refusal_is_cut_and_escapes_what_it_repeats() {
+    let f = fixture();
+    let long = format!("chris = [\"read\"\u{202e}\u{7}{}\n", "x".repeat(200_000));
+    let refused = write(
+        &f,
+        Verb::Sink,
+        CHRIS_NOTES,
+        &[("content", &long), ("if", &rev(&f))],
+        &writer("chris"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(refused.len() < 4_000, "{} bytes", refused.len());
+    assert!(
+        !refused.contains('\u{202e}') && !refused.contains('\u{7}'),
+        "{refused}"
+    );
+    assert!(refused.contains("\\u{202e}"), "{refused}");
+}

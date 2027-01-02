@@ -454,15 +454,26 @@ naming a collaboration that does not exist.
 
 A collaboration's manifest and its mounts are also written while the host runs (ledger
 #4309). Each write needs `urn:cap:layers:admin:collab:name:{collab}` for that one
-collaboration, which the operator gives in `layers.toml` and no manifest can grant. It gives
-no part in any layer:
+collaboration. The operator gives it in `layers.toml`, and no manifest can grant it:
 
 ```toml
 # layers.toml
 [admin]
-read = ["brian"]
-collab = { "bobby" = ["brian"] }   # urn:cap:layers:admin:collab:name:bobby
+read = ["alice"]
+collab = { "alice-team" = ["alice"] }   # urn:cap:layers:admin:collab:name:alice-team
 ```
+
+**What a holder can give.** The capability by itself is no part in any layer: it reads no
+entry and says nothing. But a holder writes the collaboration's mounts, so a holder can give
+any participant on the host's roster (`participants.ttl`), the holder included, any verb on
+any layer the collaboration may mount. Those layers are:
+
+- the layers the collaboration mounts now;
+- the layers whose `shared` list names the collaboration;
+- any layer with no `shared` list that no collaboration mounts at that moment, together with
+  everything already stored in it.
+
+Give the capability only to someone you would let make those grants.
 
 | resource | verb | what it writes |
 | --- | --- | --- |
@@ -470,42 +481,60 @@ collab = { "bobby" = ["brian"] }   # urn:cap:layers:admin:collab:name:bobby
 | `urn:layers:collab:name:{collab}:mount:layer:{layer}` | Sink | that layer's `[[mount]]` table, replaced or added; the body is the table as the read answers it |
 | `urn:layers:collab:name:{collab}:mount:layer:{layer}` | Delete | removes that mount; a mount that is not there is NotFound |
 
-Every write names the revision it read as `if=` (read `urn:layers:revision` first) and goes
-through the same staged check as `Host::apply_change`, so a refusal is the host's own sentence:
-a stale revision is a Conflict, a body the check refuses (a layer a second collaboration would
-mount without `shared`, a verb that does not exist, a name that is no participant) is an
-invalid argument, and a missing capability is denied. `check=true` runs every step but the
-writing. A mount write keeps the rest of the file as it was: comments, order and the other
+Every write names the revision it read as `if=` (read `urn:layers:revision` first). It goes
+through the same staged check as `Host::apply_change`, so a refusal is the host's own
+sentence:
+
+- a stale revision is a Conflict: read the revision again;
+- another writer holding the configuration is Unavailable: trying again is safe;
+- a body the check refuses is an invalid argument: for example a layer a second collaboration
+  would mount without `shared`, a verb that does not exist, or a name that is no participant;
+- a missing capability is denied;
+- a failure of the host itself, such as a read-only `collabs/` directory or a manifest that is
+  a symbolic link, is an endpoint error. It is not the body's fault.
+
+A refusal can name layers, participants and the configuration directory's path, so a holder
+learns which of them exist. `check=true` runs every step but the writing. A mount write keeps
+the rest of the file as it was: comments, order, line ends, a byte order mark and the other
 mounts. A collaboration is not created here: nobody can hold the capability for one that does
 not exist yet, so the operator writes its first manifest.
 
 ```console
 $ ikigai -c 'source urn:layers:revision'
 revision 9f46…
-$ printf 'bobby = ["read", "feed", "say"]\nbrian = ["read"]\n' \
-    | ikigai -c 'sink urn:layers:collab:name:bobby:mount:layer:talk-bobby if=9f46…'
-changed urn:layers:collab:name:bobby:mount:layer:talk-bobby
-grant brian added=none removed=urn:cap:layer:feed:talk-bobby,urn:cap:layer:say:talk-bobby
+$ printf 'alice = ["read", "feed", "say"]\nbob = ["read"]\n' \
+    | ikigai -c 'sink urn:layers:collab:name:alice-team:mount:layer:notes if=9f46…'
+changed urn:layers:collab:name:alice-team:mount:layer:notes
+grant bob added=none removed=urn:cap:layer:feed:notes,urn:cap:layer:say:notes
 revision 41c0…
-$ ikigai -c 'delete urn:layers:collab:name:bobby:mount:layer:tasks-bobby if=41c0…'
-changed urn:layers:collab:name:bobby:mount:layer:tasks-bobby
-grant bobby-gonk added=none removed=urn:cap:collab:read:bobby,urn:cap:layer:feed:tasks-bobby,…
+$ ikigai -c 'delete urn:layers:collab:name:alice-team:mount:layer:notes if=41c0…'
+changed urn:layers:collab:name:alice-team:mount:layer:notes
+grant alice added=none removed=urn:cap:layer:feed:notes,urn:cap:layer:read:notes,urn:cap:layer:say:notes
+grant bob added=none removed=urn:cap:layer:read:notes
 revision 7d2e…
-$ cat bobby.toml | ikigai -c 'sink urn:layers:collab:name:bobby if=7d2e… check=true'
-changed urn:layers:collab:name:bobby
+$ cat alice-team.toml | ikigai -c 'sink urn:layers:collab:name:alice-team if=7d2e… check=true'
+changed urn:layers:collab:name:alice-team
 revision 7d2e…
 check passed; nothing written
 ```
 
 The answer is one line per resource (`changed` or `unchanged`), one `grant` line per grant
 that changed with the capabilities added and removed, the `revision` line, and a `restart`
-line only when the door must be restarted; `as=application/json` gives the same facts. A
-write that changes nothing writes nothing, not even `grants.json`. `grants.json` and
-`clients.json` are written at each change.
+line only when the door must be restarted; `as=application/json` gives the same facts.
+`grants.json` and `clients.json` are written at each change. A write that changes nothing
+writes nothing, not even `grants.json`, so it leaves a damaged `grants.json` as it is:
+`ikigai-layers grants` repairs it.
 
-**A mount that takes a right away does not reach a connection that is already open** until
-that connection ends: the door checks the grant it minted when the connection opened. Close
-the participant's connections to make a removal take effect at once (ledger #4312).
+What an operator must also know:
+
+- **Editing `[admin] collab` is a hand edit**, like any edit of the files. The running host
+  then refuses every write until it is reopened.
+- **A mount that takes a right away does not reach a connection that is already open** until
+  that connection ends: the door checks the grant it minted when the connection opened.
+  Close the participant's connections to make a removal take effect at once (ledger #4312).
+- **Someone removed from `[admin] collab` keeps the right** on a connection that stays open,
+  in the same way (ledger #4312).
+- **Nothing records who made a write yet** (ledger #4311).
 
 ### Storing a checked change from the host library
 
@@ -515,7 +544,9 @@ The host checks the staged batch as it would at open and derives both enrollment
 The result gives the new revision and `restart_needed` for a layer or document change.
 `host.change(&revision, &writes, check_only)` is the same path, reporting the files and grants
 that changed; with `check_only` it stops before writing. A batch that changes no file writes
-nothing. Only the manifest and mount resources above write through it so far. If a hand edit intervenes, reload the host or undo
+nothing. Its error carries a `ChangeKind` set where the refusal is raised: `Stale`, `Busy`,
+`Refused` (the check refused the batch) or `Host` (the host's own files, links, permissions or
+journal). Only the manifest and mount resources above write through it so far. If a hand edit intervenes, reload the host or undo
 the named edits before retrying.
 
 Reserve `.change/` in the configuration directory for the host. At open, the host discards
