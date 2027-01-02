@@ -152,7 +152,9 @@ pub(super) async fn invoke(
         if a != b {
             return Err(Error::InvalidArgument {
                 name: "if".into(),
-                detail: format!("if={a} and the piped revision {b} differ: give one"),
+                detail: said(&format!(
+                    "if={a} and the piped revision {b} differ: give one"
+                )),
             });
         }
     }
@@ -172,7 +174,7 @@ pub(super) async fn invoke(
         Some(other) => {
             return Err(Error::InvalidArgument {
                 name: "check".into(),
-                detail: format!("`{other}` is neither true nor false"),
+                detail: said(&format!("`{other}` is neither true nor false")),
             })
         }
     };
@@ -241,11 +243,17 @@ fn bad_body(detail: impl AsRef<str>) -> Error {
 /// The longest line a refusal repeats, as the shape refusals cut theirs.
 const SAID_LINE: usize = 500;
 
+/// The most lines a refusal shows: what the caller sent may be nothing but line ends.
+const SAID_LINES: usize = 20;
+
 /// A refusal as it may be shown: control characters and the invisible characters that
-/// reorder or hide text written as `\u{…}`, and each line cut at [`SAID_LINE`] characters.
+/// reorder or hide text written as `\u{…}`, each line cut at [`SAID_LINE`] characters and the
+/// whole at [`SAID_LINES`] lines.
 /// A refusal repeats what the caller sent, which may be any length and hold any character.
 fn said(text: &str) -> String {
-    text.split('\n')
+    let mut lines: Vec<String> = text
+        .split('\n')
+        .take(SAID_LINES)
         .map(|line| {
             let mut out = String::new();
             for (shown, c) in line.chars().enumerate() {
@@ -261,8 +269,11 @@ fn said(text: &str) -> String {
             }
             out
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    if text.split('\n').nth(SAID_LINES).is_some() {
+        lines.push("…".into());
+    }
+    lines.join("\n")
 }
 
 /// The format characters that change how the text around them reads without being seen:
@@ -337,6 +348,12 @@ fn nesting(text: &str, toml: bool) -> usize {
                 quote = None;
                 if triple {
                     i += 2;
+                    // TOML allows one or two more of the quote just inside the closing three.
+                    for _ in 0..2 {
+                        if chars.get(i + 1) == Some(&q) {
+                            i += 1;
+                        }
+                    }
                 }
             }
         } else {
@@ -506,10 +523,47 @@ fn prefix_of(decor: &toml_edit::Decor) -> String {
         .to_string()
 }
 
+/// The text of `prefix` up to and including its last blank line: what heads the file, and not
+/// the table under it. `None` when nothing is written there.
+fn heading_of(prefix: &str) -> Option<String> {
+    let mut end = 0;
+    let mut at = 0;
+    for line in prefix.split_inclusive('\n') {
+        at += line.len();
+        if line.ends_with('\n') && line.trim().is_empty() {
+            end = at;
+        }
+    }
+    Some(prefix[..end].to_string()).filter(|heading| !heading.trim().is_empty())
+}
+
+/// Put `heading` above the document's first table, or at its end when it has none.
+fn head_tables(document: &mut toml_edit::DocumentMut, heading: &str) {
+    let root = document.as_table_mut();
+    let first = positions(root).into_iter().min();
+    for (_, item) in root.iter_mut() {
+        let tables: Vec<&mut toml_edit::Table> = match item {
+            toml_edit::Item::Table(t) => vec![t],
+            toml_edit::Item::ArrayOfTables(a) => a.iter_mut().collect(),
+            _ => vec![],
+        };
+        for table in tables {
+            if table.position().is_some() && table.position() == first {
+                let own = prefix_of(table.decor());
+                let own = own.trim_start_matches('\n');
+                table.decor_mut().set_prefix(format!("{heading}{own}"));
+                return;
+            }
+        }
+    }
+    let trailing = document.trailing().as_str().unwrap_or_default().to_string();
+    document.set_trailing(format!("{heading}{trailing}"));
+}
+
 /// The manifest as a document to edit, its mounts as `[[mount]]` tables. The host also
-/// accepts `mount = []`, which becomes no `mount`, and a list of inline tables, which become
-/// `[[mount]]` tables after the file's other tables, the comment above `mount` heading the
-/// first.
+/// accepts `mount = []`, which becomes no `mount` (the comment above it stays), and a list of
+/// inline tables, which become `[[mount]]` tables after the file's other tables, the comment
+/// above `mount` heading the first.
 fn parse_document(file: &str, text: &str) -> Result<toml_edit::DocumentMut> {
     let mut document = text
         .parse::<toml_edit::DocumentMut>()
@@ -531,8 +585,24 @@ fn parse_document(file: &str, text: &str) -> Result<toml_edit::DocumentMut> {
     }
     let heading = prefix_of(key.leaf_decor());
     let after = positions(root).into_iter().max().map_or(0, |p| p + 1);
+    let next = root
+        .iter()
+        .skip_while(|(key, _)| *key != "mount")
+        .skip(1)
+        .find(|(_, item)| item.is_value())
+        .map(|(key, _)| key.to_string());
     root.remove("mount");
     if tables.is_empty() {
+        if heading.trim().is_empty() {
+            return Ok(document);
+        }
+        match next.and_then(|key| root.key_mut(&key)) {
+            Some(mut key) => {
+                let own = prefix_of(key.leaf_decor());
+                key.leaf_decor_mut().set_prefix(format!("{heading}{own}"));
+            }
+            None => head_tables(&mut document, &heading),
+        }
         return Ok(document);
     }
     let alone = root.is_empty();
@@ -608,6 +678,16 @@ fn put_mount(file: &str, current: &str, layer: &str, mut body: toml::Table) -> R
     let mut table = parsed.as_table().clone();
     table.set_implicit(false);
     let mut document = parse_document(file, &current)?;
+    // In a file that holds comments alone, a new mount goes under them.
+    let root_empty = document.as_table().is_empty();
+    if root_empty {
+        let mut above = document.trailing().as_str().unwrap_or_default().to_string();
+        if !above.trim().is_empty() && heading_of(&above).as_deref() != Some(above.as_str()) {
+            above.push_str(if above.ends_with('\n') { "\n" } else { "\n\n" });
+        }
+        document.set_trailing("");
+        table.decor_mut().set_prefix(above);
+    }
     let root = document.as_table_mut();
     // Where a new mount goes: after every table the file has now.
     let last = positions(root).into_iter().max();
@@ -631,7 +711,7 @@ fn put_mount(file: &str, current: &str, layer: &str, mut body: toml::Table) -> R
         }
         None => {
             table.set_position(last.map_or(0, |p| p + 1));
-            if !current.is_empty() && !current.ends_with("\n\n") {
+            if !root_empty && !current.ends_with("\n\n") {
                 table.decor_mut().set_prefix("\n");
             }
             mounts.push(table);
@@ -664,10 +744,7 @@ fn delete_mount(collab: &str, file: &str, current: &str, layer: &str) -> Result<
         .ok_or_else(absent)?;
     let removed = mounts.get(index).expect("the mount found");
     let heading = if !has_values && removed.position().is_some() && removed.position() == first {
-        let prefix = prefix_of(removed.decor());
-        prefix
-            .rfind("\n\n")
-            .map(|end| prefix[..end + 2].to_string())
+        heading_of(&prefix_of(removed.decor()))
     } else {
         None
     };
@@ -676,28 +753,7 @@ fn delete_mount(collab: &str, file: &str, current: &str, layer: &str) -> Result<
         document.remove("mount");
     }
     if let Some(heading) = heading {
-        let root = document.as_table_mut();
-        let next = positions(root).into_iter().min();
-        let mut placed = false;
-        for (_, item) in root.iter_mut() {
-            let tables: Vec<&mut toml_edit::Table> = match item {
-                toml_edit::Item::Table(t) => vec![t],
-                toml_edit::Item::ArrayOfTables(a) => a.iter_mut().collect(),
-                _ => vec![],
-            };
-            for table in tables {
-                if !placed && table.position().is_some() && table.position() == next {
-                    let own = prefix_of(table.decor());
-                    let own = own.trim_start_matches('\n');
-                    table.decor_mut().set_prefix(format!("{heading}{own}"));
-                    placed = true;
-                }
-            }
-        }
-        if !placed {
-            let trailing = document.trailing().as_str().unwrap_or_default().to_string();
-            document.set_trailing(format!("{heading}{trailing}"));
-        }
+        head_tables(&mut document, &heading);
     }
     Ok(form.put_back(document.to_string()))
 }
@@ -794,6 +850,17 @@ mod tests {
         // A tripled string ends at its tripled quote, not at a lone one inside.
         assert_eq!(nesting("x = \"\"\"a\"[[\"\"\"\ny = [[1]]", true), 2);
         assert_eq!(nesting("x = '''it's [[ '''\ny = [[1]]", true), 2);
+        // One or two more quotes just inside the closing three belong to the string.
+        for q in ["\"", "'"] {
+            for more in 0..3 {
+                let end = q.repeat(3 + more);
+                let text = format!("x = {0}a{end}\ny = [[1]]", q.repeat(3));
+                assert_eq!(nesting(&text, true), 2, "{text}");
+                let text = format!("x = {0}a{end} # \"[[[[", q.repeat(3));
+                assert_eq!(nesting(&text, true), 0, "{text}");
+            }
+        }
+        assert_eq!(nesting("x = \"\"\"\"\"\"\ny = [[1]]", true), 2);
         // In JSON, `#` and `'` are no syntax.
         assert_eq!(nesting("{\"#\": [[1]], \"'\": [2]}", false), 3);
         assert_eq!(nesting("{\"a\": [[1]]} # '", false), 3);
@@ -806,5 +873,9 @@ mod tests {
         let long = said(&"x".repeat(1000));
         assert_eq!(long.chars().count(), 501);
         assert!(long.ends_with('…'));
+        let tall = said(&"\n".repeat(60_000));
+        assert_eq!(tall.lines().count(), 21);
+        assert!(tall.ends_with('…'));
+        assert_eq!(said(&"a\n".repeat(19)).lines().count(), 19);
     }
 }

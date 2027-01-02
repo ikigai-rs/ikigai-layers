@@ -466,7 +466,8 @@ collab = { "alice-team" = ["alice"] }   # urn:cap:layers:admin:collab:name:alice
 **What a holder can give.** The capability by itself is no part in any layer: it reads no
 entry and says nothing. But a holder writes the collaboration's mounts, so a holder can give
 any participant on the host's roster (`participants.ttl`), the holder included, any verb on
-any layer the collaboration may mount. Those layers are:
+any layer the collaboration may mount, except `say` on a feed, which only its `publishers`
+can hold. Those layers are:
 
 - the layers the collaboration mounts now;
 - the layers whose `shared` list names the collaboration;
@@ -494,9 +495,11 @@ sentence:
   a symbolic link, is an endpoint error. It is not the body's fault.
 
 A refusal can name layers, participants and the configuration directory's path, so a holder
-learns which of them exist. `check=true` runs every step but the writing. A mount write keeps
-the rest of the file as it was: comments, order, line ends, a byte order mark and the other
-mounts. A collaboration is not created here: nobody can hold the capability for one that does
+learns which of them exist. `check=true` runs every step but the writing, so it does not show
+whether the files can be written. A mount write keeps the rest of the file as it was: comments,
+order, line ends, a byte order mark and the other mounts. Two things it does not keep: a file
+that mixes line ends is written with LF, and comments inside an inline `mount = [ … ]` are lost
+when it becomes `[[mount]]` tables. A collaboration is not created here: nobody can hold the capability for one that does
 not exist yet, so the operator writes its first manifest.
 
 ```console

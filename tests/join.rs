@@ -372,6 +372,39 @@ fn staged_checks_probe_the_join_key_at_home() {
     block_on(d.host.apply_change(&rev, &writes)).unwrap();
 }
 
+/// Ledger #4309: the key is the host's, so a write that did not touch it is not blamed.
+#[test]
+fn a_broken_join_key_is_the_hosts_failure_and_not_the_mount_writes() {
+    let d = door();
+    let dir = d.config.path();
+    let revision = ikigai_layers::config::revision(dir).unwrap();
+    let delete = || {
+        issue(
+            &d.kernel,
+            Verb::Delete,
+            "urn:layers:collab:name:chris:mount:layer:notes",
+            &[("if", &revision), ("check", "true")],
+            &cap(
+                &participant("brian"),
+                &[&ikigai_layers::config::admin_collab_cap("chris")],
+            ),
+        )
+    };
+    delete().expect("the key is whole");
+    d.config.write("join.pem", "not a key");
+    match delete() {
+        Err(Error::Endpoint(m)) => assert!(m.contains("`join.host_key` cannot sign"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    std::fs::remove_file(dir.join("join.pem")).unwrap();
+    match delete() {
+        Err(Error::Endpoint(m)) => {
+            assert!(m.contains("join.pem") && !m.contains("same batch"), "{m}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn the_poster_holds_the_certificate_it_states() {
     let d = door();

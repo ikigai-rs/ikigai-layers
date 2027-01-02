@@ -459,6 +459,9 @@ impl Host {
             }
             ConfigError(message)
         };
+        let at_home = |e: &ConfigError| {
+            e.0.replace(&stage.to_string_lossy().to_string(), &dir.to_string_lossy())
+        };
         let grants_before = config::Config::load(dir)
             .and_then(|current| crate::grants::derive_loaded(&current))
             .map(|enrollment| enrollment.grants)
@@ -480,10 +483,18 @@ impl Host {
                 }
             }
         }
-        check_config(&config, dir)
-            .await
-            .map_err(stage_error)
-            .kind(Refused)?;
+        if let Err(e) = check_config(&config, dir).await {
+            // The check also reads the host's own key files, which no write names. What the
+            // configuration is refused for already, without this write, is the host's.
+            let already = match config::Config::load(dir) {
+                Ok(current) => check_config(&current, dir).await.err(),
+                Err(_) => None,
+            };
+            return match already {
+                Some(now) if now.0 == at_home(&e) => refused(Own, now.0),
+                _ => Err(stage_error(e)).kind(Refused),
+            };
+        }
         let enrollment = crate::grants::derive_loaded(&config)
             .map_err(stage_error)
             .kind(Refused)?;

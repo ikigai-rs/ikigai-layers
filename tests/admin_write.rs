@@ -924,6 +924,71 @@ fn line_ends_a_byte_order_mark_and_a_heading_comment_survive() {
 }
 
 #[test]
+fn the_comment_that_heads_the_file_stays() {
+    let mut f = fixture();
+    let sink = |f: &Fixture| {
+        write(
+            f,
+            Verb::Sink,
+            CHRIS_NOTES,
+            &[("content", "chris = [\"read\"]\n"), ("if", &rev(f))],
+            &writer("chris"),
+        )
+        .unwrap();
+        file(f, "collabs/chris.toml")
+    };
+    let mount = "[[mount]]\nlayer = \"notes\"\nchris = [\"read\"]\n";
+
+    // Above an empty array, with a key after it, and as the only key.
+    with_chris(&mut f, "# heading\nmount = []\nlabel = \"C\"\n");
+    assert_eq!(sink(&f), format!("# heading\nlabel = \"C\"\n\n{mount}"));
+    with_chris(&mut f, "# heading\nmount = []\n");
+    assert_eq!(sink(&f), format!("# heading\n\n{mount}"));
+
+    // The only mount deleted, over a blank line that holds spaces, and one added again.
+    with_chris(&mut f, &format!("# heading\n  \t\n{mount}"));
+    write(
+        &f,
+        Verb::Delete,
+        CHRIS_NOTES,
+        &[("if", &rev(&f))],
+        &writer("chris"),
+    )
+    .unwrap();
+    assert_eq!(file(&f, "collabs/chris.toml"), "# heading\n  \t\n");
+    assert_eq!(sink(&f), format!("# heading\n  \t\n{mount}"));
+}
+
+#[test]
+fn a_refusal_of_many_lines_is_cut_too() {
+    let f = fixture();
+    let lines = "\n".repeat(60_000);
+    let key = serde_json::json!({ lines.as_str(): 1 }).to_string();
+    let long = "\u{202e}x".repeat(50_000);
+    let revision = rev(&f);
+    for (verb, args) in [
+        (
+            Verb::Sink,
+            vec![("content", key.as_str()), ("if", &revision)],
+        ),
+        (
+            Verb::Delete,
+            vec![("content", long.as_str()), ("if", &revision)],
+        ),
+        (
+            Verb::Delete,
+            vec![("check", long.as_str()), ("if", &revision)],
+        ),
+    ] {
+        let refused = write(&f, verb, CHRIS_NOTES, &args, &writer("chris"))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.len() < 20_000, "{} bytes", refused.len());
+        assert!(!refused.contains('\u{202e}'), "{refused}");
+    }
+}
+
+#[test]
 fn a_comment_does_not_hide_nesting() {
     let f = fixture();
     let deep = format!(
