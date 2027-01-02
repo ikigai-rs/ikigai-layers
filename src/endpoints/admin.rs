@@ -20,6 +20,11 @@
 //! urn:layers:revision                                    a digest over the files read
 //! ```
 //!
+//! A manifest and its mounts are also written (ledger #4309, [`super::admin_write`]): Sink
+//! on `urn:layers:collab:name:{collab}` replaces the manifest, Sink and Delete on its
+//! `:mount:layer:{layer}` write one mount, each under `urn:cap:layers:admin:collab:name:{collab}`
+//! and `if=<revision>`. Every other resource here answers Source alone.
+//!
 //! Each reads the files as they are now, on every request, so it answers what is on disk
 //! (the revision included), not what the host read when it opened. A whole-file atom answers
 //! the file's bytes unchanged; a set that needs the configuration's meaning (a layer's model,
@@ -289,6 +294,15 @@ impl AdminEndpoint {
             host: Arc::clone(host),
             admin,
             id: admin.id(),
+        }
+    }
+
+    /// What a Sink or Delete here writes, if anything.
+    fn write_target(&self) -> Option<super::admin_write::Target> {
+        match self.admin {
+            Admin::Collab => Some(super::admin_write::Target::Manifest),
+            Admin::Mount => Some(super::admin_write::Target::Mount),
+            _ => None,
         }
     }
 
@@ -670,10 +684,15 @@ fn toml_face(face: &str, file: &str, bytes: Vec<u8>) -> Result<Representation> {
 #[async_trait]
 impl Endpoint for AdminEndpoint {
     async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
+        if let Some(target) = self.write_target() {
+            if matches!(inv.request.verb, Verb::Sink | Verb::Delete) {
+                return super::admin_write::invoke(&self.host, target, inv).await;
+            }
+        }
         if inv.request.verb != Verb::Source {
             return Err(Error::Endpoint(format!(
-                "{} is read-only and answers Source alone, and this request is {:?}: no \
-                 configuration resource is written yet; ask with Source",
+                "{} is read-only and answers Source alone, and this request is {:?}: only a \
+                 manifest and its mounts are written; ask with Source",
                 self.admin.iri(),
                 inv.request.verb
             )));
@@ -692,9 +711,34 @@ impl Endpoint for AdminEndpoint {
         let mut description = Description::new(self.id.clone())
             .title(self.admin.title())
             .summary(self.admin.summary())
-            .verb(Verb::Source)
-            .verb(Verb::Meta)
-            .requires(CAP_ADMIN_READ);
+            .verb(Verb::Meta);
+        if let Some(target) = self.write_target() {
+            // Each verb its own capability: reading is admin:read, writing the
+            // collaboration's own admin:collab:name:{collab}.
+            let mut source = ActionSpec::new(Verb::Source)
+                .summary(self.admin.summary())
+                .requires(CAP_ADMIN_READ);
+            if faces.len() > 1 {
+                source = source.input(as_spec(&faces));
+            }
+            for f in &faces {
+                source = source.output(*f);
+            }
+            for action in std::iter::once(source).chain(super::admin_write::actions(target)) {
+                let mut action = action;
+                for key in self.admin.keys() {
+                    action = action.input(
+                        ArgSpec::new(*key)
+                            .summary(format!("the {key} the resource is keyed by"))
+                            .class(xsd("string"))
+                            .binding(),
+                    );
+                }
+                description = description.action(action);
+            }
+        } else {
+            description = description.verb(Verb::Source).requires(CAP_ADMIN_READ);
+        }
         for key in self.admin.keys() {
             description = description.input(
                 ArgSpec::new(*key)

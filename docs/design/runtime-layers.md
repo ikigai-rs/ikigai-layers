@@ -458,6 +458,9 @@ until the endpoints are bound.
 3. **Mounts and grants written live.** `urn:layers:collab:name:{collab}` and its mount atoms as
    Sink and Delete under `admin:collab:name:{collab}`, with `grants.json` and `clients.json`
    written at each change; the `mount`, `grant` and `revoke` commands.
+   *Built except for the commands (ledger #4309): `src/endpoints/admin_write.rs`,
+   `Host::change` in `src/change.rs`, `tests/admin_write.rs`, README "Changing a mount while
+   the host runs". The `mount`, `grant` and `revoke` commands are a separate item.*
 4. **Participants and enrollment written live.** The roster atoms under `admin:roster`, refusing
    a participant an entitlement holds, in the apply's words; the `enroll` command; the trust
    directory updated under `trust_reload`.

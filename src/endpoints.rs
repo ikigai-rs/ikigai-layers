@@ -71,6 +71,7 @@ use crate::time::xsd_date_time;
 use crate::tuplespace::{self, Lease, LeaseState, Lookup, Receipt, TupleMeta};
 
 pub mod admin;
+pub mod admin_write;
 
 pub use crate::config::CAP_ADMIN_READ;
 

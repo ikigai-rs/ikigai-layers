@@ -14,6 +14,24 @@ The Windows fallback uses a lock file in the configuration directory and removes
 created the file. Opening a read-only directory is not yet supported there; a preexisting lock
 file is kept.
 
+A `layers.toml` without `collab` under `[admin]` works as before. An older host refuses the
+new `collab` key at its next start (`[admin] has no key`): remove the key before going back to
+an older release.
+
+### Added
+
+- A collaboration's manifest and its mounts are written while the host runs (ledger #4309):
+  Sink on `urn:layers:collab:name:{collab}` replaces the manifest, Sink and Delete on
+  `urn:layers:collab:name:{collab}:mount:layer:{layer}` write one mount and keep the rest of
+  the file, comments included. Each needs `urn:cap:layers:admin:collab:name:{collab}`, given by
+  the new `collab` key of `[admin]` in `layers.toml`, and `if=<revision>`; `check=true` writes
+  nothing. The answer names each resource changed or unchanged, each grant's capabilities
+  added and removed, the revision, and a restart only when one is needed.
+- `Host::change` is `Host::apply_change` reporting what changed, with a check-only mode on the
+  same path. A change that changes no file now writes nothing, the derived pair included.
+- `toml_edit` 0.22 (MIT OR Apache-2.0) is a new dependency of the `host` feature, to keep a
+  manifest's comments and order when one mount is written.
+
 ### Changed
 
 - `Host::apply_change` checks and commits a batch of configuration files through the journal.

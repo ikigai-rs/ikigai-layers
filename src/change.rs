@@ -28,6 +28,24 @@ pub struct Applied {
     pub restart_needed: bool,
 }
 
+/// What a checked change did, or would do ([`Host::change`]).
+#[derive(Debug)]
+pub struct Outcome {
+    /// The revision after the change: the current one when nothing was written.
+    pub revision: String,
+    /// The change touched a layer or document. Restart the door to serve it.
+    pub restart_needed: bool,
+    /// The files the change gave new contents, relative to the configuration directory.
+    /// Empty: the change would change nothing, and nothing was written.
+    pub changed: Vec<String>,
+    /// Grant name → scopes, as `grants.json` holds them before the change.
+    pub grants_before: BTreeMap<String, Vec<String>>,
+    /// Grant name → scopes, as `grants.json` holds them after the change.
+    pub grants_after: BTreeMap<String, Vec<String>>,
+    /// Whether anything was written: false for a check, or a change that changes nothing.
+    pub written: bool,
+}
+
 pub(crate) struct Snapshot {
     revision: String,
     files: BTreeMap<String, [u8; 32]>,
@@ -297,6 +315,25 @@ impl Host {
     /// A stale revision, a hand edit or a failed check leaves the configuration untouched.
     /// On an I/O failure after manifest publication, reopen the host to finish the change.
     pub async fn apply_change(&self, expected: &str, writes: &[(&str, &str)]) -> Result<Applied> {
+        let outcome = self.change(expected, writes, false).await?;
+        Ok(Applied {
+            revision: outcome.revision,
+            restart_needed: outcome.restart_needed,
+        })
+    }
+
+    /// [`Host::apply_change`], reporting what changed (ledger #4309). With `check_only`, runs
+    /// every step up to the writing, the same code path, and writes nothing. A change that
+    /// changes no file writes nothing either, the derived pair included.
+    ///
+    /// # Errors
+    /// As [`Host::apply_change`].
+    pub async fn change(
+        &self,
+        expected: &str,
+        writes: &[(&str, &str)],
+        check_only: bool,
+    ) -> Result<Outcome> {
         let mut snapshot = self.configuration.lock().await;
         let dir = self.config_dir();
         let _lock = lock_for_write(dir)?;
@@ -349,6 +386,10 @@ impl Host {
             }
             ConfigError(message)
         };
+        let grants_before = config::Config::load(dir)
+            .and_then(|current| crate::grants::derive_loaded(&current))
+            .map(|enrollment| enrollment.grants)
+            .unwrap_or_default();
         let config = config::Config::load(&stage).map_err(stage_error)?;
         {
             let committed = self.committed_layers.read().expect("committed layers lock");
@@ -379,7 +420,18 @@ impl Host {
             }
         }
         let restart_needed = changed.iter().any(|name| name.starts_with("layers/"));
-        let _ = enrollment; // Validate derivation before publishing; derive again after recovery.
+        // Validated before publishing; derived again after recovery.
+        let grants_after = enrollment.grants;
+        if check_only || changed.is_empty() {
+            return Ok(Outcome {
+                revision: snapshot.revision.clone(),
+                restart_needed: restart_needed && !changed.is_empty(),
+                changed: changed.into_iter().map(String::from).collect(),
+                grants_before,
+                grants_after,
+                written: false,
+            });
+        }
         for &name in &changed {
             check_target(dir, name)?;
         }
@@ -403,9 +455,13 @@ impl Host {
             .write()
             .expect("committed layers lock") = config.layers;
         *snapshot = next;
-        Ok(Applied {
+        Ok(Outcome {
             revision: snapshot.revision.clone(),
             restart_needed,
+            changed: changed.into_iter().map(String::from).collect(),
+            grants_before,
+            grants_after,
+            written: true,
         })
     }
 }

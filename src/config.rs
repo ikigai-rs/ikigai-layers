@@ -2239,8 +2239,22 @@ pub const ADMIN_CAP_PREFIX: &str = "urn:cap:layers:admin:";
 /// `urn:layers:grant`, `urn:layers:revision`), and no layer's entries.
 pub const CAP_ADMIN_READ: &str = "urn:cap:layers:admin:read";
 
-/// The keys of the `[admin]` table, each with the capability it gives.
-pub const ADMIN_KEYS: &[(&str, &str)] = &[("read", CAP_ADMIN_READ)];
+/// Writes one collaboration's manifest and its mounts (ledger #4309): the family's parameter
+/// is last, `urn:cap:layers:admin:collab:name:{collab}` ([`admin_collab_cap`]).
+pub const CAP_ADMIN_COLLAB_PREFIX: &str = "urn:cap:layers:admin:collab:name:";
+
+/// The capability that writes collaboration `collab`'s manifest and its mounts.
+pub fn admin_collab_cap(collab: &str) -> String {
+    format!("{CAP_ADMIN_COLLAB_PREFIX}{collab}")
+}
+
+/// The keys of the `[admin]` table, each with the capability it gives. `collab` is a table
+/// from a collaboration's name to a list of participants, and gives
+/// [`admin_collab_cap`] of that collaboration.
+pub const ADMIN_KEYS: &[(&str, &str)] = &[
+    ("read", CAP_ADMIN_READ),
+    ("collab", "urn:cap:layers:admin:collab:name:{collab}"),
+];
 
 /// The `[admin]` table of [`HOST_FILE`] under `dir`: who administers this host, and with which
 /// capabilities (ledger #4307). Each key names a capability ([`ADMIN_KEYS`]) and lists
@@ -2249,7 +2263,8 @@ pub const ADMIN_KEYS: &[(&str, &str)] = &[("read", CAP_ADMIN_READ)];
 /// ```toml
 /// # layers.toml
 /// [admin]
-/// read = ["brian"]   # urn:cap:layers:admin:read
+/// read = ["brian"]                  # urn:cap:layers:admin:read
+/// collab = { "bobby" = ["brian"] }  # urn:cap:layers:admin:collab:name:bobby
 /// ```
 ///
 /// Absent, nobody administers, and no generated grant holds an `admin:` capability. Refused, so
@@ -2287,11 +2302,55 @@ pub fn load_admins(
         .join(crate::onboard::join::IDENTITIES);
     let mut admins: BTreeMap<Participant, BTreeSet<String>> = BTreeMap::new();
     for (key, value) in admin {
-        let Some((_, cap)) = ADMIN_KEYS.iter().find(|(k, _)| k == key) else {
+        if !ADMIN_KEYS.iter().any(|(k, _)| k == key) {
             return err(format!(
                 "{at}: [admin] has no key `{key}`: its keys are {keys}; nothing written"
             ));
+        }
+        // `read` is one list; `collab` is one list per collaboration (ledger #4309).
+        let lists: Vec<(String, String, &toml::Value)> = if key == "collab" {
+            let Some(table) = value.as_table() else {
+                return err(format!(
+                    "{at}: `admin.collab` is a table from a collaboration's name to a list of \
+                     participant names, such as collab = {{ \"bobby\" = [\"brian\"] }}; \
+                     nothing written"
+                ));
+            };
+            let mut lists = Vec::new();
+            for (collab, names) in table {
+                if !crate::name::is_short_name(collab)
+                    || !dir.join("collabs").join(format!("{collab}.toml")).is_file()
+                {
+                    return err(format!(
+                        "{at}: `admin.collab` names `{collab}`, which is no collaboration: \
+                         collabs/{collab}.toml does not exist. Name an existing \
+                         collaboration, or remove the entry; nothing written"
+                    ));
+                }
+                lists.push((format!("collab.{collab}"), admin_collab_cap(collab), names));
+            }
+            lists
+        } else {
+            vec![(key.clone(), CAP_ADMIN_READ.to_string(), value)]
         };
+        for (key, cap, value) in lists {
+            admin_list(&mut admins, &at, &joined, participants, &key, &cap, value)?;
+        }
+    }
+    Ok(admins)
+}
+
+/// One list of participant names under `[admin]`, each given `cap`.
+fn admin_list(
+    admins: &mut BTreeMap<Participant, BTreeSet<String>>,
+    at: &impl std::fmt::Display,
+    joined: &Path,
+    participants: &Participants,
+    key: &str,
+    cap: &str,
+    value: &toml::Value,
+) -> Result<(), ConfigError> {
+    {
         let not_a_list = || {
             ConfigError(format!(
                 "{at}: `admin.{key}` is a list of participant names, such as {key} = \
@@ -2321,10 +2380,10 @@ pub fn load_admins(
             admins
                 .entry(participant)
                 .or_default()
-                .insert((*cap).to_string());
+                .insert(cap.to_string());
         }
     }
-    Ok(admins)
+    Ok(())
 }
 
 /// What a document a layer definition names is: its shapes, its context, or a feed's scheme.
