@@ -359,6 +359,20 @@ fn a_join_lobby_needs_a_join_table_and_a_key_that_signs() {
 }
 
 #[test]
+fn staged_checks_probe_the_join_key_at_home() {
+    let d = door();
+    let dir = d.config.path();
+    let rev = ikigai_layers::config::revision(dir).unwrap();
+    let writes = [("enrollment.toml", "")];
+    d.config.write("join.pem", "not a key");
+    let err = block_on(d.host.apply_change(&rev, &writes)).unwrap_err();
+    assert!(err.0.contains("`join.host_key` cannot sign"), "{err}");
+    assert!(!dir.join(".change").exists());
+    d.config.write("join.pem", &host_key_pem());
+    block_on(d.host.apply_change(&rev, &writes)).unwrap();
+}
+
+#[test]
 fn the_poster_holds_the_certificate_it_states() {
     let d = door();
     let (pem, fp) = certificate("alice");
@@ -2387,4 +2401,25 @@ fn a_deny_on_an_open_connection_stops_an_answer_it_read_before() {
             ),
         }
     }
+}
+
+#[test]
+fn a_running_join_lobby_cannot_lose_its_join_role() {
+    let door = door_with("");
+    let dir = door.config.path();
+    let old = std::fs::read_to_string(dir.join("layers/join.toml")).unwrap();
+    let changed = old.replace("join    = \"public\"", "# join removed");
+    let e = futures::executor::block_on(door.host.apply_change(
+        &ikigai_layers::config::revision(dir).unwrap(),
+        &[("layers/join.toml", &changed)],
+    ))
+    .unwrap_err();
+    assert!(
+        e.0.contains("cannot change its model, feed, lobby or join"),
+        "{e}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("layers/join.toml")).unwrap(),
+        old
+    );
 }

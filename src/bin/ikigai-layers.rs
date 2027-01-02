@@ -169,6 +169,11 @@ fn grants(args: &[String]) -> Outcome {
         }
     }
     let dir = dir.ok_or_else(usage)?;
+    let _lock = if check || !dir.is_dir() {
+        None
+    } else {
+        Some(ikigai_layers::change::lock_for_write(&dir).map_err(|e| (1, e.to_string()))?)
+    };
     let (_, enrollment) = derive(&dir).map_err(|e| (1, e.to_string()))?;
     for (grant, scopes) in &enrollment.grants {
         println!("grant {grant}: {}", scopes.join(" "));

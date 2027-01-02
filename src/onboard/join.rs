@@ -529,7 +529,7 @@ impl Join {
     /// takes it from every joiner at the next open, and the joiner may join again for what is
     /// still public.
     pub(crate) fn load(
-        config: JoinConfig,
+        (config, signer): (JoinConfig, Kernel),
         public: BTreeSet<String>,
         config_dir: &Path,
         state_dir: &Path,
@@ -541,11 +541,6 @@ impl Join {
         for sub in [dir.clone(), dir.join(IDENTITIES), dir.join(TRUST)] {
             at_rest::private_dir(&sub).map_err(|e| format!("create {}: {e}", sub.display()))?;
         }
-        let key = EndpointSpace::new().bind(
-            Exact::new(HOST_KEY),
-            KeyEndpoint(config.host_key.clone().into_bytes()),
-        );
-        let spaces: Vec<Arc<dyn Space>> = vec![Arc::new(ikigai_sign::space()), Arc::new(key)];
         let join = Join {
             config,
             public,
@@ -553,7 +548,7 @@ impl Join {
             config_dir: config_dir.to_path_buf(),
             limits_path: state_dir.join(LIMITS_FILE),
             sealer: sealer.clone(),
-            signer: Kernel::new(Arc::new(Fallback::new(spaces))),
+            signer,
             state: Mutex::new(State::default()),
         };
         {
@@ -938,24 +933,27 @@ impl Join {
         Ok(())
     }
 
-    async fn sign(&self, bytes: Vec<u8>) -> Result<String, String> {
+    async fn sign(signer: &Kernel, bytes: Vec<u8>) -> Result<String, String> {
         let request = Request::new(Verb::Source, Iri::parse(SIGN).expect("a constant IRI"))
             .with_arg("in", ArgRef::Inline(bytes))
             .with_arg("key", ArgRef::Inline(HOST_KEY.as_bytes().to_vec()));
-        let graph = self
-            .signer
+        let graph = signer
             .issue(request, &Capability::scoped(["urn:cap:sign"]))
             .await
             .map_err(|e| e.to_string())?;
         String::from_utf8(graph.bytes).map_err(|_| "the signature is not UTF-8".to_string())
     }
 
-    /// Sign a probe, at open: a host key that cannot sign is the operator's error, stopped
-    /// before a stranger meets it.
-    pub(crate) async fn probe(&self) -> Result<(), String> {
-        self.sign(b"ikigai-layers: the join key signs".to_vec())
-            .await
-            .map(|_| ())
+    /// Check the signing key without opening or reconciling any joined identities.
+    pub(crate) async fn checked_signer(config: &JoinConfig) -> Result<Kernel, String> {
+        let key = EndpointSpace::new().bind(
+            Exact::new(HOST_KEY),
+            KeyEndpoint(config.host_key.clone().into_bytes()),
+        );
+        let spaces: Vec<Arc<dyn Space>> = vec![Arc::new(ikigai_sign::space()), Arc::new(key)];
+        let signer = Kernel::new(Arc::new(Fallback::new(spaces)));
+        Self::sign(&signer, b"ikigai-layers: the join key signs".to_vec()).await?;
+        Ok(signer)
     }
 
     /// Sign the entitlement for a request (entry `request`, said by `principal`) and record the
@@ -1013,7 +1011,7 @@ impl Join {
                 node(cap.as_str()),
             ));
         }
-        let signature = self.sign(signing_bytes(&triples, &iri)).await?;
+        let signature = Self::sign(&self.signer, signing_bytes(&triples, &iri)).await?;
         triples.push(Triple::new(
             subject,
             node(SIGNATURE),

@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Upgrade from older versions
+
+Runtime configuration writes use `<config>/.change/` as a private journal. A published
+change is finished when a newer host opens the configuration. An older host ignores that
+journal: finish the change with a newer host, or remove `.change/` to keep the files currently
+on disk, before going back. If recovery reports newer edits, follow its instructions to keep
+those edits or restore the files the change expects. Configuration opens and writers coordinate
+with a bounded lock; retry if another program is writing. On Unix the lock is on the directory.
+The Windows fallback uses a lock file in the configuration directory and removes it when it
+created the file. Opening a read-only directory is not yet supported there; a preexisting lock
+file is kept.
+
+### Changed
+
+- `Host::apply_change` checks and commits a batch of configuration files through the journal.
+  It derives grants and clients after installation. Layer definition changes are stored but
+  need a restart before the host serves them. Deleting a configuration file is not supported
+  yet. A hand edit made between the last disk check and the renames is lost; stop other editors
+  while a runtime write is in progress.
+- When onboarding cannot write because a pending configuration change conflicts with a newer
+  edit, or another program holds the configuration, its status answers the reason as `error`.
+  What is in force stays as it was.
+
 ## 0.14.4
 
 ### Upgrade from older versions

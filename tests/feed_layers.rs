@@ -1335,3 +1335,25 @@ fn rss_orders_same_timestamp_by_sequence() {
     assert!(positions.windows(2).all(|p| p[0] < p[1]), "{xml}");
     assert_eq!(xml.matches("10 Oct 2026 00:00:00 +0000").count(), 3);
 }
+
+#[test]
+fn a_running_feed_cannot_become_an_ordinary_channel() {
+    use futures::executor::block_on;
+    let f = feed_fixture();
+    let dir = f.config.path();
+    let old = std::fs::read_to_string(dir.join("layers/releases.toml")).unwrap();
+    let ordinary = "model = 'channel'\nshapes = 'feed.shapes.ttl'\ncontext = 'feed.context.jsonld'\nshared = ['audience']\n";
+    let e = block_on(f.host.apply_change(
+        &ikigai_layers::config::revision(dir).unwrap(),
+        &[("layers/releases.toml", ordinary)],
+    ))
+    .unwrap_err();
+    assert!(
+        e.0.contains("cannot change its model, feed, lobby or join"),
+        "{e}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("layers/releases.toml")).unwrap(),
+        old
+    );
+}

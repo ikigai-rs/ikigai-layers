@@ -1807,3 +1807,146 @@ fn the_name_question_is_keyed_and_leaves_the_roster_alone() {
         assert!(matches!(asked, Error::Unresolved(_)), "{unbound}: {asked}");
     }
 }
+
+#[test]
+fn live_layer_batches_keep_manifest_reads_and_onboarding_working() {
+    for new_layer in [true, false] {
+        let edge = edge("live");
+        let (first, _) = entitle_as(&edge, &certificate("first-batch"), "first-batch", None);
+        let first_cap = door_mint(&edge, &first).expect("first node enrolled");
+        let clients: serde_json::Value =
+            serde_json::from_str(&edge.read("clients.json").unwrap()).unwrap();
+        let first_client = clients["clients"][&first].clone();
+        let grant_name = first_client["grant"].as_str().unwrap().to_string();
+        let grants: serde_json::Value =
+            serde_json::from_str(&edge.read("grants.json").unwrap()).unwrap();
+        let first_grant = grants[&grant_name].clone();
+        let rev = ikigai_layers::config::revision(edge.config.path()).unwrap();
+        if new_layer {
+            let definition = "model = 'channel'\nshapes = 'room.ttl'\ncontext = 'room.jsonld'\n";
+            let bobby = format!("{BOBBY_TOML}\n[[mount]]\nlayer = 'room'\nbobby = ['read']\n");
+            block_on(edge.host.apply_change(
+                &rev,
+                &[
+                    ("layers/room.toml", definition),
+                    ("layers/room.ttl", SHAPES),
+                    ("layers/room.jsonld", CONTEXT),
+                    ("collabs/bobby.toml", &bobby),
+                ],
+            ))
+            .unwrap();
+        } else {
+            let talk = edge
+                .read("layers/talk.toml")
+                .unwrap()
+                .replace("[\"bobby\", \"chris\"]", "[\"bobby\", \"chris\", \"edge\"]");
+            let manifest = format!("{EDGE_TOML}\n[[mount]]\nlayer = 'talk'\nbrian = ['read']\n");
+            block_on(edge.host.apply_change(
+                &rev,
+                &[
+                    ("layers/talk.toml", &talk),
+                    ("collabs/edge.toml", &manifest),
+                ],
+            ))
+            .unwrap();
+        }
+        let reader = cap(
+            &participant("brian"),
+            &[
+                "urn:cap:collab:read:bobby",
+                "urn:cap:collab:read:chris",
+                "urn:cap:collab:read:edge",
+                "urn:cap:collab:read:onboard",
+            ],
+        );
+        source(&edge.kernel, "urn:layers:me", &[], &reader);
+        for name in ["bobby", "chris", "edge", "onboard"] {
+            let body = source(
+                &edge.kernel,
+                &format!("urn:collab:{name}"),
+                &[("as", "application/json")],
+                &reader,
+            );
+            if new_layer && name == "bobby" {
+                assert!(
+                    body.contains("stored but not yet served")
+                        && body.contains("room")
+                        && body.contains("talk"),
+                    "{body}"
+                );
+                let turtle = source(&edge.kernel, "urn:collab:bobby", &[], &reader);
+                assert!(
+                    turtle.contains("stored but not yet served")
+                        && turtle.contains("room")
+                        && turtle.contains("urn:layer:talk"),
+                    "{turtle}"
+                );
+            }
+        }
+        let (second, _) = entitle_as(&edge, &certificate("second-batch"), "second-batch", None);
+        assert!(door_mint(&edge, &second).is_some());
+        let first_after = door_mint(&edge, &first).expect("first node still enrolled");
+        assert_eq!(first_cap.principal(), first_after.principal());
+        let clients: serde_json::Value =
+            serde_json::from_str(&edge.read("clients.json").unwrap()).unwrap();
+        let grants: serde_json::Value =
+            serde_json::from_str(&edge.read("grants.json").unwrap()).unwrap();
+        assert_eq!(clients["clients"][&first], first_client);
+        assert_eq!(grants[&grant_name], first_grant);
+        assert!(first_after.allows("urn:cap:layer:read:tasks"));
+        source(&edge.kernel, "urn:layer:tasks:tuples", &[], &first_after);
+    }
+}
+
+#[test]
+fn a_running_lobby_cannot_change_its_lobby_role() {
+    let edge = edge("live");
+    let dir = edge.config.path();
+    let original = edge.read("layers/enroll.toml").unwrap();
+    let rev = ikigai_layers::config::revision(dir).unwrap();
+    let changed = original.replace("lobby   = true", "lobby   = false");
+    let e = block_on(
+        edge.host
+            .apply_change(&rev, &[("layers/enroll.toml", &changed)]),
+    )
+    .unwrap_err();
+    assert!(
+        e.0.contains("cannot change its model, feed, lobby or join"),
+        "{e}"
+    );
+    assert_eq!(edge.read("layers/enroll.toml").unwrap(), original);
+}
+
+#[test]
+fn onboarding_refuses_to_write_past_a_conflicting_published_change() {
+    use sha2::{Digest, Sha256};
+    let edge = edge("live");
+    let dir = edge.config.path();
+    let old = edge.read("enrollment.toml").unwrap();
+    let desired = format!("{old}\n# journal\n");
+    let newer = format!("{old}\n# newer\n");
+    let manifest = serde_json::json!({"revision": ikigai_layers::config::revision(dir).unwrap(), "files": [{"name": "enrollment.toml", "old": <[u8; 32]>::from(Sha256::digest(&old)), "new": <[u8; 32]>::from(Sha256::digest(&desired))}]});
+    edge.config.write(".change/files/enrollment.toml", &desired);
+    edge.config.write(".change/manifest", &manifest.to_string());
+    edge.config.write("enrollment.toml", &newer);
+    let participants = edge.read("participants.ttl");
+    let grants = edge.read("grants.json");
+    let clients = edge.read("clients.json");
+    let (fp, _) = entitle_as(
+        &edge,
+        &certificate("blocked-change"),
+        "blocked-change",
+        None,
+    );
+    assert_eq!(edge.read("participants.ttl"), participants);
+    assert_eq!(edge.read("grants.json"), grants);
+    assert_eq!(edge.read("clients.json"), clients);
+    assert_eq!(edge.read("enrollment.toml").unwrap(), newer);
+    assert!(door_mint(&edge, &fp).is_none());
+    assert!(dir.join(".change/manifest").exists());
+    let said = status(&edge)["error"].to_string();
+    assert!(
+        said.contains("configuration files differ from the pending change: enrollment.toml"),
+        "{said}"
+    );
+}

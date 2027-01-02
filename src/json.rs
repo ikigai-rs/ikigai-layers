@@ -286,6 +286,14 @@ impl Egress {
     /// # Errors
     /// Why, naming the term.
     pub fn check(&self, layer: &str, context: &Value) -> std::result::Result<(), String> {
+        futures::executor::block_on(self.check_async(layer, context))
+    }
+
+    pub(crate) async fn check_async(
+        &self,
+        layer: &str,
+        context: &Value,
+    ) -> std::result::Result<(), String> {
         let node = |p: &str| oxrdf::NamedNode::new(p).expect("a constant IRI");
         let probe = format!("urn:layer:{layer}:receipt:probe");
         let used = format!("urn:layer:{layer}:entry:probe");
@@ -311,7 +319,9 @@ impl Egress {
             Triple::new(s.clone(), node(rdf::PROV_ASSOCIATED), node(machine)),
             Triple::new(s, node(rdf::PROV_ENDED), typed(time, rdf::XSD_DATE_TIME)),
         ];
-        let doc = futures::executor::block_on(self.compact(context, &triples))
+        let doc = self
+            .compact(context, &triples)
+            .await
             .map_err(|e| format!("its context cannot be a JSON-LD egress context: {e}"))?;
         let empty = Map::new();
         let got = doc["@graph"]
